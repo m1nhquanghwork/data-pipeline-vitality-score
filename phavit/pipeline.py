@@ -15,7 +15,7 @@ from .models import (
     WeightTrendResult,
 )
 from .red_flags import RedFlagEngine
-from .scoring import VitalityScoreEngine
+from .scoring import NO_EMERGENCY_SENTENCE, VitalityScoreEngine
 from .weight import trend_from_checkins
 
 
@@ -87,6 +87,11 @@ def process_checkin(
     if rf.triggered and rf.severity_tier == "monitor":
         result.override = rf
         result.drivers = [rf.clinical_reason_for_escalation] + result.drivers
-        result.explanation = f"{result.explanation} {rf.recommended_user_pathway}"
+        # Drop the reassuring "no emergency red flags" line first. It is still
+        # literally true at monitor tier, but an advisory that can end in "seek
+        # veterinary care now" must not be prefaced by it - of two contradictory
+        # sentences an owner will act on the comfortable one.
+        explanation = result.explanation.replace(NO_EMERGENCY_SENTENCE, "")
+        result.explanation = f"{explanation} {rf.recommended_user_pathway}"
 
     return result

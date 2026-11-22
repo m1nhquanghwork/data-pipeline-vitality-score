@@ -65,12 +65,75 @@ class CheckInData:
     tick_found: bool = False
     pain_or_discomfort_signs: bool = False
 
+    # --- Urinary signs an owner can answer WITHOUT monitoring urination ---
+    # `unable_to_urinate` above asks the owner for a judgement: it needs them to
+    # have watched their pet try and fail. An owner who is not tracking toileting
+    # cannot answer it, and a pet that is still eating and drinking otherwise
+    # reads as a completely normal week - so the one field that would have caught
+    # a time-critical urinary problem is never set. These two are observations
+    # rather than judgements, which is what such an owner can actually report.
+    no_urination_24h: bool = False        # "I have not seen them urinate today"
+    straining_to_urinate: bool = False    # posturing / straining, with or without result
+
     # --- Optional context (NOT direct health-score drivers) ---
     # Optional and usually absent - owners weigh roughly monthly, not weekly.
     # weight.readings_from_checkins() is the ONLY reader of this field; it turns
     # the recorded weights into the WeightReading log the weight subsystem runs on.
     weight_kg: Optional[float] = None
     owner_concern_level: Optional[int] = None    # 1-5 owner subjective worry, advisory only
+
+
+# Fields the weekly check-in flow MUST put in front of the owner.
+#
+# This is a contract on the app, asserted from the engine side, because the
+# engine is the only place that knows which fields are load-bearing for safety.
+# A boolean the owner is never asked arrives as its `False` default forever, so
+# the rule behind it can never fire: the sign is in the code, covered by tests,
+# and unreachable in production. That is not a hypothetical - it is how
+# `unable_to_urinate` shipped.
+#
+# Anything in red_flags.EMERGENCY_SIGNS and absent from this set is a SILENT
+# EMERGENCY, and test_no_emergency_sign_is_unreachable() fails on it. Adding a
+# sign to the engine therefore forces the question into the check-in, or forces
+# an explicit, reviewed decision not to ask it.
+#
+# LIMITATION, read this before trusting the guard. This set is a DECLARATION of
+# what the check-in must ask, not an observation of what it does ask - nothing
+# in this repo can see the app. So it catches a sign added to the engine without
+# a question, which is the failure mode going forward, but it cannot catch a
+# question the app silently stopped asking. `unable_to_urinate` is the live
+# example: it is listed here, so the guard passes, and the original report of
+# this gap says owners are not in practice being asked about urination. If that
+# is right, the entry below is aspirational and the guard is green on a false
+# premise. Confirming the real question set against the app is a Product task,
+# tracked in Task description/PHAIVIT_silent_emergency_audit.md; until it comes
+# back, treat every entry here as unverified.
+OWNER_PROMPTED_FIELDS = frozenset({
+    # Core wellbeing vitals.
+    "appetite_score",
+    "energy_score",
+    "sleep_quality_score",
+    "activity_minutes",
+    # Toileting and hydration. Asked every week, not optional context: a pet can
+    # be eating, drinking and resting normally while a urinary problem develops,
+    # and these are the only questions that would show it.
+    "toileting_status",
+    "water_intake_status",
+    # Acute signs.
+    "blood_in_stool",
+    "vomiting",
+    "diarrhoea",
+    "breathing_difficulty",
+    "collapse",
+    "seizure",
+    "suspected_toxin_ingestion",
+    "unable_to_urinate",
+    "severe_bleeding",
+    "tick_found",
+    "pain_or_discomfort_signs",
+    "no_urination_24h",
+    "straining_to_urinate",
+})
 
 
 @dataclass

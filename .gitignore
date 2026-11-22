@@ -10,6 +10,10 @@ __pycache__/
 .coverage
 htmlcov/
 
+# Task runner
+.claude/
+Task description/
+
 # Packaging / distribution
 build/
 dist/

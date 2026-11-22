@@ -6,6 +6,9 @@ from .weight import declining_strength, staleness_factor
 
 # Emergency signs: any one hides the reassuring score and routes to emergency
 # care. Field name on CheckInData -> safe, non-diagnostic escalation reason.
+#
+# Every key here MUST also appear in models.OWNER_PROMPTED_FIELDS. A sign the
+# owner is never asked about cannot fire - see the note on that constant.
 EMERGENCY_SIGNS = {
     "collapse": "Collapse or loss of consciousness reported",
     "breathing_difficulty": "Difficulty breathing reported",
@@ -13,6 +16,7 @@ EMERGENCY_SIGNS = {
     "severe_bleeding": "Severe or uncontrolled bleeding reported",
     "suspected_toxin_ingestion": "Suspected ingestion of a toxic substance",
     "unable_to_urinate": "Inability to urinate reported",
+    "no_urination_24h": "No urination passed in 24 hours reported",
 }
 
 
@@ -62,6 +66,27 @@ class RedFlagEngine:
         recent = self.history[-3:]   # look back a few check-ins for "repeated" patterns
 
         low_energy = current.energy_score <= 2
+
+        # ---------- TIER 2: URGENT ----------
+
+        # Straining to urinate. Ranked FIRST among the urgent rules, above the
+        # other acute signs, because it is the one that can become
+        # time-critical within hours rather than days.
+        #
+        # Urgent rather than emergency because the single boolean cannot tell us
+        # whether anything is being produced, and those two cases are hours
+        # apart in how fast they matter. Rather than guess, the pathway hands
+        # that distinction back to the owner, who can see it - the one
+        # observation they do not need to have been tracking toileting to make.
+        if current.straining_to_urinate:
+            return RedFlagResult(
+                True, "straining_to_urinate", "urgent",
+                "Straining or discomfort when trying to urinate reported",
+                "Straining to urinate needs prompt veterinary review. If your pet is "
+                "straining repeatedly and passing little or no urine, treat it as an "
+                "emergency and seek care now.",
+                True,
+            )
 
         # Blood in stool, especially alongside lethargy.
         if current.blood_in_stool:
@@ -122,6 +147,66 @@ class RedFlagEngine:
                 True,
             )
 
+        # Reduced toileting across repeated check-ins. `toileting_status` has
+        # been collected since v0.2 and read by nothing, so a pet toileting less
+        # week after week scored as a completely normal pet.
+        if current.toileting_status == "less_frequent" and any(
+            h.toileting_status == "less_frequent" for h in recent
+        ):
+            return RedFlagResult(
+                True, "persistent_reduced_toileting", "urgent",
+                "Reduced toileting frequency across repeated check-ins",
+                "A sustained drop in how often your pet is toileting may need "
+                "veterinary review. If they are straining, or not passing urine at "
+                "all, seek emergency care now.",
+                True,
+            )
+
+        # Reduced toileting alongside vomiting or diarrhoea.
+        #
+        # This rule exists because ONE result is returned per check-in, so rule
+        # order is not just presentation - a lower rule is silently dropped.
+        # Ranking the single-occurrence reduced-toileting monitor above
+        # `single_gi_upset` therefore meant a pet reported as both toileting less
+        # AND vomiting produced copy identical to toileting less alone: the
+        # vomiting was never mentioned to the owner at all. That is strictly
+        # less than v0.2 said, on the combination that warrants the most.
+        #
+        # Escalating instead of reordering is the fix, because reordering only
+        # moves which sign gets dropped. Fluid loss alongside reduced output is
+        # also a worse picture than either sign on its own, so this follows
+        # `weight_loss_with_signs` above: a combination escalates where each
+        # single sign would still be waiting for repetition.
+        if current.toileting_status == "less_frequent" and (
+            current.vomiting or current.diarrhoea
+        ):
+            sign = "vomiting" if current.vomiting else "diarrhoea"
+            return RedFlagResult(
+                True, "reduced_toileting_with_gi_signs", "urgent",
+                f"Reduced toileting frequency together with {sign}",
+                "Losing fluid while toileting less than usual may need veterinary "
+                "review. Make sure they can get to water, and if they are straining "
+                "or not passing urine at all, seek emergency care now.",
+                True,
+            )
+
+        # Toileting more AND drinking more on the same check-in. Each sign needs
+        # repetition to escalate on its own, and both are easy to explain away
+        # singly - hot weather, a new water bowl. Together they are a specific
+        # enough pair to escalate on first appearance, the same reasoning as
+        # weight loss alongside another sign above.
+        if (
+            current.toileting_status == "more_frequent"
+            and current.water_intake_status == "increased"
+        ):
+            return RedFlagResult(
+                True, "increased_thirst_and_toileting", "urgent",
+                "Increased toileting frequency together with increased thirst",
+                "Drinking and toileting more than usual together may need veterinary "
+                "review, especially if it continues.",
+                True,
+            )
+
         # Increased thirst across repeated check-ins.
         if current.water_intake_status == "increased" and any(
             h.water_intake_status == "increased" for h in recent
@@ -144,6 +229,7 @@ class RedFlagEngine:
             )
 
         # Signs of pain / painful movement.
+        #
         if current.pain_or_discomfort_signs:
             return RedFlagResult(
                 True, "pain_signs", "urgent",
@@ -152,6 +238,23 @@ class RedFlagEngine:
                 True,
             )
         
+        # ---------- TIER 3: MONITOR ----------
+
+        # Reduced toileting on a single check-in. Ranked above the other monitor
+        # rules deliberately: a tick and one loose stool are unpleasant, a pet
+        # that has stopped toileting is the early end of something that gets
+        # time-critical. If the owner only reads the first line, this is the one
+        # worth spending it on.
+        if current.toileting_status == "less_frequent":
+            return RedFlagResult(
+                True, "reduced_toileting", "monitor",
+                "Reduced toileting frequency reported on a single check-in",
+                "Keep an eye on how often your pet is toileting and make sure they can "
+                "get to water. If they are straining, or not passing urine at all, seek "
+                "veterinary care now.",
+                True,
+            )
+
         if current.tick_found:
             return RedFlagResult(
                 True, "tick_found", "monitor",

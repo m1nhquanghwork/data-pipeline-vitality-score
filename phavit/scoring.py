@@ -52,6 +52,14 @@ WEIGHT_STALE_DRIVER = "weight not recorded recently"
 # usual baseline" copy and carried as their own sentence instead.
 DATA_QUALITY_DRIVERS = (WEIGHT_RECHECK_DRIVER, WEIGHT_STALE_DRIVER)
 
+# The reassuring half of the green-band copy. Held as a constant because
+# pipeline.py has to STRIP it when it attaches a monitor-tier advisory: a
+# monitor flag is not an emergency, so the sentence stays true, but sitting it
+# next to "seek veterinary care now" reads as a contradiction and invites the
+# owner to believe the reassuring half. Kept here rather than in pipeline.py so
+# the sentence and its removal cannot drift apart.
+NO_EMERGENCY_SENTENCE = "No emergency red flags were reported. "
+
 # Extra activity weight for a pet above / well above their breed reference.
 # Applied then renormalised - see Weights.normalised().
 BODY_STATUS_ACTIVITY_BUMP = {
@@ -441,12 +449,12 @@ class VitalityScoreEngine:
                 driver_text = ", ".join(real_drivers[:2])
                 return (
                     f"{name} is still tracking well overall this week, though {driver_text} "
-                    f"compared with their usual baseline. No emergency red flags were "
-                    f"reported. Keep an eye on it and keep up the regular check-ins.{note}"
+                    f"compared with their usual baseline. {NO_EMERGENCY_SENTENCE}"
+                    f"Keep an eye on it and keep up the regular check-ins.{note}"
                 )
             return (
                 f"{name}'s indicators are tracking in line with their usual baseline this week. "
-                f"No emergency red flags were reported. Keep up the regular check-ins.{note}"
+                f"{NO_EMERGENCY_SENTENCE}Keep up the regular check-ins.{note}"
             )
         driver_text = ", ".join(real_drivers[:2]) if real_drivers else "small changes from baseline"
         return (

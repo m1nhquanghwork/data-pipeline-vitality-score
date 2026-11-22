@@ -1,0 +1,52 @@
+{
+  "scenario": "The scenario from the v0.3 feedback, written out exactly. A male dog has not urinated in 24 hours. He is still eating, still drinking, sleeping normally and moving around as usual - so all four of the v0.2 wellbeing indicators sit precisely at baseline and the engine returned 100 / Bright Green. The owner is not monitoring urination, so the v0.2 field that would have caught this (`unable_to_urinate`) was never set. This fixture exists to pin the case where PHAIVIT called a time-critical emergency a normal dog.",
+  "pet_profile": {
+    "pet_id": "pet_300010",
+    "pet_name": "Dexter",
+    "species": "dog",
+    "breed": "Labrador",
+    "sex": "male",
+    "postcode": "3000",
+    "birth_date": "2019-05-10",
+    "is_high_energy": false,
+    "worming_compliant": true,
+    "vaccination_current": true,
+    "weight_management_plan": false
+  },
+  "check_in_data": {
+    "pet_id": "pet_300010",
+    "timestamp": "2026-07-21T09:00:00Z",
+    "appetite_score": 4,
+    "energy_score": 4,
+    "sleep_quality_score": 4,
+    "activity_minutes": 60,
+    "toileting_status": "normal",
+    "water_intake_status": "normal",
+    "blood_in_stool": false,
+    "vomiting": false,
+    "diarrhoea": false,
+    "collapse": false,
+    "breathing_difficulty": false,
+    "seizure": false,
+    "severe_bleeding": false,
+    "suspected_toxin_ingestion": false,
+    "unable_to_urinate": false,
+    "no_urination_24h": true,
+    "straining_to_urinate": false,
+    "tick_found": false,
+    "pain_or_discomfort_signs": false,
+    "weight_kg": 30.0,
+    "owner_concern_level": 3
+  },
+  "expected": {
+    "band": "Action Needed",
+    "score_present": false,
+    "baseline_status": "override",
+    "trend": "override",
+    "override_tier": "emergency",
+    "override_trigger": "no_urination_24h",
+    "override_reason_includes": [
+      "No urination passed in 24 hours reported"
+    ]
+  }
+}

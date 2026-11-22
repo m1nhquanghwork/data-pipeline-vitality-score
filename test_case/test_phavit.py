@@ -26,6 +26,7 @@ Runs two ways:
   * standalone:    python test_case/test_phavit.py   (no pytest needed)
 """
 
+import dataclasses
 import json
 import sys
 from datetime import date, datetime, timedelta
@@ -37,6 +38,7 @@ from typing import List
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from phavit.models import (
+    OWNER_PROMPTED_FIELDS,
     CheckInData,
     PetProfile,
     VitalityScoreResult,
@@ -52,6 +54,7 @@ from phavit.scoring import (
     BODY_STATUS_WEIGHT_CAP,
     DATA_QUALITY_DRIVERS,
     NO_DRIVERS,
+    NO_EMERGENCY_SENTENCE,
     VitalityScoreEngine,
     WEIGHT_RECHECK_DRIVER,
     WEIGHT_STALE_DRIVER,
@@ -211,6 +214,8 @@ def load_checkin(c: dict) -> CheckInData:
         severe_bleeding=c.get("severe_bleeding", False),
         tick_found=c.get("tick_found", False),
         pain_or_discomfort_signs=c.get("pain_or_discomfort_signs", False),
+        no_urination_24h=c.get("no_urination_24h", False),
+        straining_to_urinate=c.get("straining_to_urinate", False),
         weight_kg=c.get("weight_kg"),
         owner_concern_level=c.get("owner_concern_level"),
     )
@@ -1141,7 +1146,7 @@ def test_every_emergency_sign_suppresses_the_score():
     """
     pet = make_pet()
     hist = make_history(pet.pet_id, 4)
-    assert len(EMERGENCY_SIGNS) == 6, "emergency list changed - review this test"
+    assert len(EMERGENCY_SIGNS) == 7, "emergency list changed - review this test"
 
     for field_name, reason in EMERGENCY_SIGNS.items():
         r = process_checkin(pet, hist, mk_checkin(pet.pet_id, **{field_name: True}))
@@ -1580,6 +1585,289 @@ def test_below_reference_shifts_appetite_and_stays_normalised():
     # An appetite drop therefore costs an underweight pet more.
     assert score_with(under, appetite_score=3).score < \
            score_with(None, appetite_score=3).score
+
+
+# =========================================================================== #
+#                                                                             #
+#   SECTION 18 - URINARY SIGNS AND THE SILENT-EMERGENCY GUARD (v0.3 Phase 1)  #
+#                                                                             #
+# The gap these cover: a pet with a developing urinary problem goes on eating, #
+# drinking, resting and moving normally, so all four wellbeing vitals read at  #
+# baseline and the engine returns a reassuring green score. v0.2 had exactly   #
+# one field that would have caught it - `unable_to_urinate` - and it could     #
+# only be set by an owner who was already watching for it.                     #
+# =========================================================================== #
+
+# --- The field that was collected and read by nothing ---------------------- #
+def test_reduced_toileting_is_no_longer_ignored():
+    """
+    `toileting_status` shipped in v0.2 on the model and in every fixture, and no
+    engine code read it. A pet toileting less, with everything else at baseline,
+    scored 100 and Bright Green.
+    """
+    pet = make_pet()
+    r = process_checkin(pet, make_history(pet.pet_id, 4),
+                        mk_checkin(pet.pet_id, toileting_status="less_frequent"))
+    assert r.override is not None, "reduced toileting produced no flag at all"
+    assert r.override.trigger == "reduced_toileting"
+    assert r.override.severity_tier == "monitor"
+    assert r.score is not None              # monitor never hides the score
+    _assert_no_disease_terms(r.explanation)
+
+
+def test_repeated_reduced_toileting_escalates_to_urgent():
+    pet = make_pet()
+    hist = history_with(pet.pet_id, 3, toileting_status="less_frequent")
+    r = process_checkin(pet, hist,
+                        mk_checkin(pet.pet_id, toileting_status="less_frequent"))
+    assert r.override.trigger == "persistent_reduced_toileting"
+    assert r.override.severity_tier == "urgent"
+    assert r.score is None
+    _assert_no_disease_terms(r.explanation)
+
+
+def test_normal_and_more_frequent_toileting_alone_do_not_flag():
+    """The rule has to be specific, or every hot week becomes an alert."""
+    pet = make_pet()
+    hist = make_history(pet.pet_id, 4)
+    for status in ("normal", "more_frequent"):
+        r = process_checkin(pet, hist, mk_checkin(pet.pet_id, toileting_status=status))
+        assert r.override is None, status
+        assert r.score == 100, status
+
+
+def test_increased_thirst_and_toileting_escalate_together_on_first_appearance():
+    """
+    Either sign alone needs repetition, and either alone has an innocent
+    explanation. The pair is specific enough to act on immediately.
+    """
+    pet = make_pet()
+    hist = make_history(pet.pet_id, 4)                      # no prior signs at all
+    r = process_checkin(pet, hist, mk_checkin(
+        pet.pet_id, toileting_status="more_frequent", water_intake_status="increased"))
+    assert r.override.trigger == "increased_thirst_and_toileting"
+    assert r.override.severity_tier == "urgent"
+    assert r.score is None
+    _assert_no_disease_terms(r.explanation)
+
+    # Thirst alone, unrepeated, must still stay quiet - the pair is doing the work.
+    alone = process_checkin(pet, hist,
+                            mk_checkin(pet.pet_id, water_intake_status="increased"))
+    assert alone.override is None
+
+
+# --- The new owner-answerable urinary signs -------------------------------- #
+def test_no_urination_in_24h_is_an_emergency():
+    """
+    Phavit's scenario: the owner is not monitoring urination, so they cannot
+    answer "can your pet urinate?". They CAN answer "have you seen them go
+    today?" - and a male dog that has not, while still eating and drinking, is
+    the case the engine has to stop calling a normal dog.
+    """
+    pet = make_pet()
+    r = process_checkin(pet, make_history(pet.pet_id, 4), mk_checkin(
+        pet.pet_id, no_urination_24h=True,
+        # Everything the v0.2 engine looked at is perfectly normal.
+        appetite_score=4, energy_score=4, sleep_quality_score=4, activity_minutes=60))
+    assert r.override.severity_tier == "emergency"
+    assert r.override.trigger == "no_urination_24h"
+    assert r.score is None
+    assert r.band == "Action Needed"
+    _assert_no_disease_terms(r.explanation)
+
+
+def test_straining_to_urinate_is_urgent_and_escalates_to_the_owner():
+    """
+    Urgent, not emergency: one boolean cannot say whether urine is being
+    produced, and that distinction is hours. The pathway hands it back to the
+    owner rather than guessing.
+    """
+    pet = make_pet()
+    r = process_checkin(pet, make_history(pet.pet_id, 4),
+                        mk_checkin(pet.pet_id, straining_to_urinate=True))
+    assert r.override.trigger == "straining_to_urinate"
+    assert r.override.severity_tier == "urgent"
+    assert r.score is None
+    assert "little or no urine" in r.override.recommended_user_pathway
+    _assert_no_disease_terms(r.explanation)
+
+
+def test_a_normal_week_is_still_a_normal_week():
+    """
+    The whole section must be inert by default. Four new rules that fire on a
+    healthy pet would be worse than the gap they close.
+    """
+    pet = make_pet()
+    r = process_checkin(pet, make_history(pet.pet_id, 4), mk_checkin(pet.pet_id))
+    assert r.override is None
+    assert r.score == 100
+    assert r.band == "Bright Green"
+
+
+# --- Precedence ------------------------------------------------------------ #
+def test_urinary_emergency_outranks_everything_else():
+    pet = make_pet()
+    r = process_checkin(pet, make_history(pet.pet_id, 4), mk_checkin(
+        pet.pet_id, no_urination_24h=True, straining_to_urinate=True,
+        toileting_status="less_frequent", blood_in_stool=True, tick_found=True))
+    assert r.override.severity_tier == "emergency"
+    assert r.override.trigger == "no_urination_24h"
+
+
+def test_straining_outranks_the_other_urgent_signs():
+    """
+    Ranked first among urgent on time-criticality: hours, not days. Pinned so a
+    later rule cannot be inserted above it without this failing.
+    """
+    pet = make_pet()
+    r = process_checkin(pet, make_history(pet.pet_id, 4), mk_checkin(
+        pet.pet_id, straining_to_urinate=True, blood_in_stool=True, energy_score=2))
+    assert r.override.trigger == "straining_to_urinate"
+
+
+def test_reduced_toileting_outranks_tick_found():
+    """Also a deliberate ranking: the owner may only read the first line."""
+    pet = make_pet()
+    r = process_checkin(pet, make_history(pet.pet_id, 4), mk_checkin(
+        pet.pet_id, toileting_status="less_frequent", tick_found=True))
+    assert r.override.trigger == "reduced_toileting"
+    assert r.override.severity_tier == "monitor"
+    assert r.score is not None
+
+
+def test_reduced_toileting_with_a_gi_sign_escalates_and_names_both():
+    """
+    Regression guard on a bug this phase introduced and then fixed.
+
+    Only ONE result is returned per check-in, so rule ORDER is suppression, not
+    presentation. Ranking the reduced-toileting monitor above `single_gi_upset`
+    made a pet reported as toileting less AND vomiting produce copy identical to
+    toileting less alone - the vomiting was never mentioned. That is strictly
+    less than v0.2 said, on the combination that warrants the most.
+
+    Reordering would only have moved which sign got dropped, so the combination
+    escalates instead and the reason names the GI sign explicitly.
+    """
+    pet = make_pet()
+    hist = make_history(pet.pet_id, 4)
+    for sign, label in (("vomiting", "vomiting"), ("diarrhoea", "diarrhoea")):
+        r = process_checkin(pet, hist, mk_checkin(
+            pet.pet_id, toileting_status="less_frequent", **{sign: True}))
+        assert r.override.trigger == "reduced_toileting_with_gi_signs", sign
+        assert r.override.severity_tier == "urgent", sign
+        reason = r.override.clinical_reason_for_escalation
+        # Both halves of the picture must survive into the owner-facing reason.
+        assert label in reason, f"{sign} dropped from {reason!r}"
+        assert "Reduced toileting" in reason, sign
+        _assert_no_disease_terms(r.explanation)
+
+    # A GI sign WITHOUT the toileting change is untouched - still monitor tier.
+    plain = process_checkin(pet, hist, mk_checkin(pet.pet_id, vomiting=True))
+    assert plain.override.trigger == "single_gi_upset"
+    assert plain.override.severity_tier == "monitor"
+
+
+def test_a_monitor_advisory_does_not_follow_a_reassurance():
+    """
+    The green-band copy ends "No emergency red flags were reported." A monitor
+    advisory is appended after it, and some of those advisories end in "seek
+    veterinary care now" - so the pet's own result told the owner both that
+    nothing was flagged and that they may need care now. Of two contradictory
+    sentences an owner will act on the comfortable one.
+
+    Still literally true at monitor tier, which is exactly why it had to go:
+    nothing would have flagged it as a bug.
+    """
+    pet = make_pet()
+    hist = make_history(pet.pet_id, 4)
+
+    flagged = process_checkin(pet, hist,
+                              mk_checkin(pet.pet_id, toileting_status="less_frequent"))
+    assert flagged.override.severity_tier == "monitor"
+    assert NO_EMERGENCY_SENTENCE.strip() not in flagged.explanation
+    assert flagged.override.recommended_user_pathway in flagged.explanation
+
+    # And it must survive on a clean week, where it is the reassurance that is
+    # the whole point of the sentence.
+    clean = process_checkin(pet, hist, mk_checkin(pet.pet_id))
+    assert clean.override is None
+    assert NO_EMERGENCY_SENTENCE.strip() in clean.explanation
+
+    # Including on a green week that carries a driver, which uses the other
+    # branch of the copy.
+    nudged = process_checkin(make_pet(worming=False), hist, mk_checkin(pet.pet_id))
+    assert NO_EMERGENCY_SENTENCE.strip() in nudged.explanation
+
+
+def test_repeated_toileting_urgent_outranks_single_occurrence_monitor():
+    pet = make_pet()
+    hist = history_with(pet.pet_id, 3, toileting_status="less_frequent")
+    r = process_checkin(pet, hist,
+                        mk_checkin(pet.pet_id, toileting_status="less_frequent"))
+    assert r.override.severity_tier == "urgent"
+    assert r.score is None
+
+
+def test_toileting_lookback_respects_the_three_checkin_window():
+    """Same window as every other repeated-sign rule, not a new one."""
+    pet = make_pet()
+    stale = ([mk_checkin(pet.pet_id, toileting_status="less_frequent")]
+             + make_history(pet.pet_id, 3))
+    r = process_checkin(pet, stale,
+                        mk_checkin(pet.pet_id, toileting_status="less_frequent"))
+    assert r.override.trigger == "reduced_toileting"        # fell back to monitor
+    assert r.override.severity_tier == "monitor"
+
+
+# --- P1.5: the silent-emergency guard -------------------------------------- #
+def test_no_emergency_sign_is_unreachable():
+    """
+    The structural guard, and the point of the whole phase.
+
+    An emergency sign the owner is never asked about arrives as its False
+    default forever: the rule is in the code, covered by its own passing test,
+    and cannot fire in production. Tests alone could not catch that, because a
+    test sets the field directly - which is exactly how `unable_to_urinate`
+    shipped looking fully covered.
+
+    So the check-in's question set is declared in the engine and asserted here.
+    Adding an emergency sign now forces the question to be added with it, or
+    forces an explicit decision not to ask.
+    """
+    unreachable = sorted(set(EMERGENCY_SIGNS) - OWNER_PROMPTED_FIELDS)
+    assert not unreachable, (
+        "emergency signs the owner is never asked about, so they can never fire: "
+        f"{unreachable}"
+    )
+
+
+def test_prompted_fields_all_exist_on_the_model():
+    """
+    The guard above is only worth anything if the declared question set is real.
+    A typo in OWNER_PROMPTED_FIELDS would silently weaken it.
+    """
+    fields = {f.name for f in dataclasses.fields(CheckInData)}
+    unknown = sorted(OWNER_PROMPTED_FIELDS - fields)
+    assert not unknown, f"declared prompted fields not on CheckInData: {unknown}"
+
+
+def test_every_prompted_field_is_read_by_the_engine():
+    """
+    The other half of the dead-field problem. `toileting_status` was asked,
+    stored, and read by nothing - so was every scenario fixture's answer to it.
+    A question we ask and then ignore is worse than one we never ask: it tells
+    the owner we are watching something we are not.
+
+    Checked by source inspection rather than behaviour, because "is this field
+    ever consulted" is not observable from the outside - which is how it went
+    unnoticed for a whole version.
+    """
+    source = "".join(
+        (Path(__file__).resolve().parents[1] / "phavit" / name).read_text(encoding="utf-8")
+        for name in ("scoring.py", "red_flags.py", "weight.py", "pipeline.py")
+    )
+    ignored = sorted(f for f in OWNER_PROMPTED_FIELDS if f not in source)
+    assert not ignored, f"fields asked of the owner and read by no engine code: {ignored}"
 
 
 # --------------------------------------------------------------------------- #

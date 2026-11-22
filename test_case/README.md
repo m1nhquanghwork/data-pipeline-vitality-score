@@ -1,6 +1,6 @@
 # `test_phavit.py` — how to run it and how to add to it
 
-The test suite for the PHAIVIT engine. **107 tests** covering the scoring math, the red-flag safety net, the weight subsystem and the plain-English explanation layer, plus **31 JSON scenarios** that a vet or product reviewer can read and check without opening any Python.
+The test suite for the PHAIVIT engine. **124 tests** covering the scoring math, the red-flag safety net, the weight subsystem and the plain-English explanation layer, plus **36 JSON scenarios** that a vet or product reviewer can read and check without opening any Python.
 
 Everything lives in one file on purpose. The three layers are only meaningful together — a change to the weight thresholds can move a red-flag tier, which changes which band the owner sees — so splitting the suite would hide exactly the interactions worth testing.
 
@@ -15,7 +15,7 @@ python -m pytest test_case/test_phavit.py -q
 ```
 
 ```
-107 passed in 0.44s
+124 passed in 0.45s
 ```
 
 **Without pytest installed.** The file has its own runner, so it works on a machine with nothing but Python:
@@ -27,7 +27,7 @@ python test_case/test_phavit.py
 ```
   PASS  test_a_supplied_trend_takes_precedence_over_the_checkin_stream
   ...
-107/107 passed
+124/124 passed
 ```
 
 It exits non-zero on failure, so it drops straight into CI.
@@ -53,7 +53,8 @@ You can run from the repo root or from inside `test_case/` — a `conftest.py` i
 | 1–8 | 12 | The eight product states from the actionable plan: baseline building, the fourth-check-in unlock, green bands, declining indicators, emergency and monitor overrides, breed weighting, malformed input — plus the two fixture-wide checks (every JSON loads, runs, stays non-diagnostic, and matches its own declared expectation) |
 | 9–14 | 37 | The weight subsystem: inert without data, trend math, data quality, monthly cadence, escalations and suppressions, weighting profiles staying normalised, the profile's ramp cap (14b), and trend direction amplifying the emphasis (14c) |
 | 15 | 20 | System analysis — boundaries, determinism, invariants |
-| 16 | 38 | Core engine coverage outside weight: the explanation layer, weight arriving on the check-in stream, and the data-quality prompts |
+| 16–17 | 38 | Core engine coverage outside weight: the explanation layer, weight arriving on the check-in stream, and the data-quality prompts |
+| 18 | 17 | **v0.3 Phase 1** — urinary signs, the toileting rules, and the two structural guards against dead fields and unreachable emergency signs |
 
 Two rules the whole suite enforces, worth knowing before you change anything:
 
@@ -168,6 +169,10 @@ def test_rapid_gain_is_advisory_only():
 
 **The fourth check-in unlocks the score.** `previous + current = 4`. Three previous check-ins gives a score; two does not.
 
+**`toileting_status` is live now, and it was not before.** Setting it to `"less_frequent"` produces a monitor override on its own, and an urgent one if the previous check-in had it too. Before v0.3 Phase 1 the field was read by nothing, so older tests set it freely with no effect. If a test of yours suddenly has an override it did not ask for, this is why — `mk_checkin` still defaults it to `"normal"`, so only tests that set it explicitly are affected. The same goes for `"more_frequent"` **together with** `water_intake_status: "increased"`, which escalates on first appearance.
+
+**Two guards are structural, not behavioural.** `test_every_prompted_field_is_read_by_the_engine` reads `phavit/*.py` as *text* and checks that every field in `models.OWNER_PROMPTED_FIELDS` appears somewhere in it. It catches a field we ask the owner for and then ignore, which is not observable from the outside — that is how `toileting_status` went a whole version unread while looking fully covered. If you add a field to that set, it must actually be consulted by the engine or the guard fails. Its companion, `test_no_emergency_sign_is_unreachable`, has a limitation documented on the constant itself: it cannot see the app, so it catches a sign added without a question but not a question the app never shipped.
+
 ---
 
 ## Checking a test actually bites
@@ -186,5 +191,13 @@ Done against the current suite, this is what each mutation catches:
 | `declining_strength()` back to a boolean cut-off | 2 |
 | The stale-weight prompt removed | 1 |
 | The pipeline stops deriving weight from check-ins | 3 |
+| `toileting_status` unwired again — the v0.2 state | 9 |
+| `no_urination_24h` removed from `EMERGENCY_SIGNS` | 5 |
+| `straining_to_urinate` demoted below `blood_in_stool` | 1 |
+| A field added to `OWNER_PROMPTED_FIELDS` and read by nothing | 2 |
+| The reduced-toileting + GI escalation removed (the suppression bug) | 2 |
+| The reassurance left in front of a monitor advisory | 1 |
+
+The last six were measured, not estimated — each mutation was applied to a scratch copy and the suite re-run, with the unmutated control at zero failures. The precedence mutation catching only one test is expected: moving a rule changes which trigger wins for one specific combination, and `test_straining_outranks_the_other_urgent_signs` exists precisely to pin that.
 
 **Revert with your editor's undo or a copy of the file, not `git checkout <file>`** — that restores the last *commit*, which will silently discard any uncommitted work in that file alongside your mutation.

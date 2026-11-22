@@ -1,0 +1,51 @@
+{
+  "scenario": "Toileting less than usual AND vomiting, on a first occurrence. This fixture exists because of a bug found while reviewing v0.3 Phase 1: only one result is returned per check-in, so rule ORDER is suppression rather than presentation. The new single-occurrence reduced-toileting monitor had been ranked above the existing `single_gi_upset` monitor, which meant this pet produced copy identical to toileting-less-alone and the vomiting was never mentioned to the owner at all - strictly less than v0.2 said, on the combination that warrants the most. Reordering would only have moved which sign got dropped, so the combination now escalates to urgent and the reason names both halves.",
+  "pet_profile": {
+    "pet_id": "pet_300014",
+    "pet_name": "Rufus",
+    "species": "dog",
+    "breed": "Cocker Spaniel",
+    "sex": "male",
+    "postcode": "4217",
+    "birth_date": "2020-09-01",
+    "is_high_energy": false,
+    "worming_compliant": true,
+    "vaccination_current": true,
+    "weight_management_plan": false
+  },
+  "check_in_data": {
+    "pet_id": "pet_300014",
+    "timestamp": "2026-07-21T09:00:00Z",
+    "appetite_score": 4,
+    "energy_score": 4,
+    "sleep_quality_score": 4,
+    "activity_minutes": 60,
+    "toileting_status": "less_frequent",
+    "water_intake_status": "normal",
+    "blood_in_stool": false,
+    "vomiting": true,
+    "diarrhoea": false,
+    "collapse": false,
+    "breathing_difficulty": false,
+    "seizure": false,
+    "severe_bleeding": false,
+    "suspected_toxin_ingestion": false,
+    "unable_to_urinate": false,
+    "no_urination_24h": false,
+    "straining_to_urinate": false,
+    "tick_found": false,
+    "pain_or_discomfort_signs": false,
+    "owner_concern_level": 3
+  },
+  "expected": {
+    "band": "Action Needed",
+    "score_present": false,
+    "baseline_status": "override",
+    "trend": "override",
+    "override_tier": "urgent",
+    "override_trigger": "reduced_toileting_with_gi_signs",
+    "override_reason_includes": [
+      "Reduced toileting frequency together with vomiting"
+    ]
+  }
+}
