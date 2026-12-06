@@ -1,0 +1,88 @@
+{
+  "scenario": "Nine-year-old Labrador still doing its usual hour of walks, but the owner rates how easily it moves one point lower than usual (3 vs 4). Activity minutes cannot see this - the dog is moving as MUCH as ever, just less WELL. Mobility is the indicator that catches it: a 'moving less easily than usual' driver and a 12-point deduction at the PROVISIONAL 0.20 weight (Decision 1). One point is below the urgent threshold, so no override.",
+  "pet_profile": {
+    "pet_id": "pet_300020",
+    "pet_name": "Biscuit",
+    "species": "dog",
+    "breed": "Labrador",
+    "sex": "male",
+    "postcode": "4217",
+    "birth_date": "2017-05-14",
+    "is_high_energy": false,
+    "worming_compliant": true,
+    "vaccination_current": true,
+    "weight_management_plan": false
+  },
+  "previous_checkins": [
+    {
+      "pet_id": "pet_300020",
+      "timestamp": "2026-06-02T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "mobility_score": 4
+    },
+    {
+      "pet_id": "pet_300020",
+      "timestamp": "2026-06-09T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "mobility_score": 4
+    },
+    {
+      "pet_id": "pet_300020",
+      "timestamp": "2026-06-16T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "mobility_score": 4
+    },
+    {
+      "pet_id": "pet_300020",
+      "timestamp": "2026-06-23T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "mobility_score": 4
+    }
+  ],
+  "check_in_data": {
+    "pet_id": "pet_300020",
+    "timestamp": "2026-07-07T09:00:00Z",
+    "appetite_score": 4,
+    "energy_score": 4,
+    "sleep_quality_score": 4,
+    "activity_minutes": 60,
+    "mobility_score": 3,
+    "toileting_status": "normal",
+    "water_intake_status": "normal",
+    "blood_in_stool": false,
+    "vomiting": false,
+    "diarrhoea": false,
+    "collapse": false,
+    "breathing_difficulty": false,
+    "seizure": false,
+    "severe_bleeding": false,
+    "suspected_toxin_ingestion": false,
+    "unable_to_urinate": false,
+    "no_urination_24h": false,
+    "straining_to_urinate": false,
+    "tick_found": false,
+    "pain_or_discomfort_signs": false,
+    "owner_concern_level": 2
+  },
+  "expected": {
+    "band": "Bright Green",
+    "score_present": true,
+    "score": 88,
+    "baseline_status": "established",
+    "drivers_include": [
+      "moving less easily than usual"
+    ]
+  }
+}

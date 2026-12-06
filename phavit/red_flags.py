@@ -1,7 +1,33 @@
+from dataclasses import replace
+from statistics import mean
 from typing import List, Optional
 
 from .models import CheckInData, RedFlagResult, WeightTrendResult
 from .weight import declining_strength, staleness_factor
+
+
+# Mobility escalation thresholds (v0.3). ALL PROVISIONAL - Decision 1 of the
+# enhancement brief asks what weight and threshold mobility should carry, and
+# none of these three numbers has veterinary sign-off.
+#
+# A 1-5 owner-rated scale means a 2-point fall is the difference between "fine"
+# and "struggling", which is why it is the line rather than 1 (too noisy on a
+# coarse scale) or 3 (only reachable from the very top of the range).
+MOBILITY_DROP_URGENT = 2.0
+# At or below this, mobility is low in absolute terms whatever the baseline.
+MOBILITY_LOW = 2
+# Previous readings needed before a baseline-relative fall is trusted. Mobility
+# can be absent from any check-in, so this counts READINGS, not check-ins.
+MIN_MOBILITY_BASELINE = 2
+
+
+# The safety sentence carried by the reduced-toileting advisory. Held once so
+# that any rule which outranks reduced toileting can carry it along: the engine
+# returns a single flag, so without this the owner would lose the one line that
+# tells them when a urinary change has become time-critical.
+URINARY_SAFETY_NOTE = (
+    "If they are straining, or not passing urine at all, seek veterinary care now."
+)
 
 
 # Emergency signs: any one hides the reassuring score and routes to emergency
@@ -38,6 +64,55 @@ class RedFlagEngine:
         self.history = history or []
         # Latest stored monthly weight signal; None -> no weight rules apply.
         self.weight_trend = weight_trend
+
+    def _mobility_decline(self, current: CheckInData) -> Optional[RedFlagResult]:
+        """
+        A mobility fall worth escalating, or None.
+
+        Kept out of `evaluate()` because it needs a baseline, and computing one
+        inside the rule chain would put the only history-derived arithmetic in
+        this module in the middle of a list of boolean checks.
+
+        Note the baseline here is the mean of PREVIOUS mobility readings only,
+        matching scoring.py. The current reading is never folded into the
+        baseline it is measured against.
+        """
+        score = current.mobility_score
+        if score is None:
+            return None
+
+        previous = [
+            h.mobility_score for h in self.history
+            if getattr(h, "mobility_score", None) is not None
+        ]
+
+        # Path 1: a fall from the pet's own established normal.
+        if len(previous) >= MIN_MOBILITY_BASELINE:
+            baseline = mean(previous)
+            if baseline - score >= MOBILITY_DROP_URGENT:
+                return RedFlagResult(
+                    True, "mobility_decline", "urgent",
+                    f"Reported mobility has fallen from about {baseline:.1f} to "
+                    f"{score} out of 5 compared with recent check-ins",
+                    "A change of this size in how easily your pet is moving may "
+                    "need veterinary review, especially if it persists.",
+                    True,
+                )
+
+        # Path 2: persistently low, with no better baseline to have fallen from.
+        recent = self.history[-3:]
+        if score <= MOBILITY_LOW and any(
+            (getattr(h, "mobility_score", None) or 5) <= MOBILITY_LOW for h in recent
+        ):
+            return RedFlagResult(
+                True, "persistent_low_mobility", "urgent",
+                "Reported mobility has stayed low across repeated check-ins",
+                "Ongoing difficulty moving may need veterinary review, "
+                "particularly in an older pet.",
+                True,
+            )
+
+        return None
 
     def _weight_loss_present(self, current: CheckInData) -> bool:
         """
@@ -230,6 +305,12 @@ class RedFlagEngine:
 
         # Signs of pain / painful movement.
         #
+        # Deliberately ranked ABOVE the mobility rule below (brief Decision 1,
+        # action P2.7). A stiff dog whose owner has also reported pain should be
+        # given the pain pathway: it is the more direct observation, and
+        # "reported signs of pain" is a clearer thing for a vet to be told than
+        # a trend in a 1-5 scale. Mobility catches the pet whose owner has NOT
+        # recognised what they are seeing as pain, which is the gap it is for.
         if current.pain_or_discomfort_signs:
             return RedFlagResult(
                 True, "pain_signs", "urgent",
@@ -237,6 +318,38 @@ class RedFlagEngine:
                 "Reported signs of pain may need veterinary review.",
                 True,
             )
+
+        # Mobility decline (v0.3). Two ways in:
+        #
+        #   * a fall of MOBILITY_DROP_URGENT or more from the pet's own baseline,
+        #     which needs MIN_MOBILITY_BASELINE readings to compare against;
+        #   * a low absolute score repeated across the look-back window, which
+        #     catches a pet that was already stiff when they joined and so has no
+        #     better baseline to fall from.
+        #
+        # The second path matters more than it looks: a baseline-relative rule
+        # alone would be blind to exactly the osteoarthritic dogs the brief's
+        # -2.66 effect size is about, because their baseline is already low.
+        #
+        # THRESHOLD AND TIER ARE PROVISIONAL - Decision 1. The drop size, the
+        # repetition count and whether this is urgent or monitor are all clinical
+        # calls. The structure is built so that changing them is changing the two
+        # constants in this module.
+        mobility_flag = self._mobility_decline(current)
+        if mobility_flag is not None:
+            # Mobility outranks the reduced-toileting MONITOR rule below, so a
+            # pet with both would otherwise lose that rule's urinary safety note.
+            # Carry it across. (Repeated reduced toileting, or reduced toileting
+            # with GI signs, is urgent and ranked above this, so it is never lost.)
+            if current.toileting_status == "less_frequent":
+                mobility_flag = replace(
+                    mobility_flag,
+                    recommended_user_pathway=(
+                        f"{mobility_flag.recommended_user_pathway} Toileting was also "
+                        f"reported as less frequent than usual. {URINARY_SAFETY_NOTE}"
+                    ),
+                )
+            return mobility_flag
         
         # ---------- TIER 3: MONITOR ----------
 
@@ -250,8 +363,7 @@ class RedFlagEngine:
                 True, "reduced_toileting", "monitor",
                 "Reduced toileting frequency reported on a single check-in",
                 "Keep an eye on how often your pet is toileting and make sure they can "
-                "get to water. If they are straining, or not passing urine at all, seek "
-                "veterinary care now.",
+                f"get to water. {URINARY_SAFETY_NOTE}",
                 True,
             )
 

@@ -48,6 +48,25 @@ class CheckInData:
     sleep_quality_score: int
     activity_minutes: int                 # raw activity, compared against baseline
 
+    # --- Mobility (1-5), v0.3 ---
+    # Measured SEPARATELY from activity, which is the strongest single finding in
+    # Schmutz et al. (2022): the paper's `mobile` domain showed a scaled effect of
+    # -2.66 against recorded osteoarthritis, the largest effect of any domain
+    # against any condition in the study and more than three times the next
+    # largest. `activity_minutes` is how much the pet moved; this is how WELL they
+    # move - stiffness, lameness, reluctance on stairs. A dog still doing its
+    # usual 60 minutes while limping is invisible to activity and visible here.
+    #
+    # Typed Optional although the brief specifies a FIXED weekly input, because
+    # those are two different requirements. That it is always asked is a property
+    # of the check-in flow, enforced via OWNER_PROMPTED_FIELDS below. How the
+    # ENGINE behaves when a payload arrives without it is a separate question,
+    # and the answer has to be "degrade to no signal", never "crash" or "assume a
+    # value" - every other optional signal in the engine already works that way.
+    # scoring.py redistributes mobility's weight when it is absent, so a pet with
+    # no mobility data scores exactly as it did in v0.2 rather than more gently.
+    mobility_score: Optional[int] = None
+
     # --- Toileting / hydration context ---
     toileting_status: str = "normal"      # "normal" | "more_frequent" | "less_frequent"
     water_intake_status: str = "normal"   # "normal" | "increased" | "decreased"
@@ -114,6 +133,9 @@ OWNER_PROMPTED_FIELDS = frozenset({
     "energy_score",
     "sleep_quality_score",
     "activity_minutes",
+    # A fixed weekly input per the v0.3 brief, so it belongs here even though
+    # the engine tolerates its absence.
+    "mobility_score",
     # Toileting and hydration. Asked every week, not optional context: a pet can
     # be eating, drinking and resting normally while a urinary problem develops,
     # and these are the only questions that would show it.
@@ -136,6 +158,24 @@ OWNER_PROMPTED_FIELDS = frozenset({
 })
 
 
+def _mean_where_present(values) -> Optional[float]:
+    """
+    Mean of the values that are actually there, or None if none are.
+
+    `statistics.mean` raises on a None and raises again on an empty sequence, so
+    a field that is not recorded on every check-in cannot go through it directly.
+    Mobility is the first such field, and the rotating emotional and social
+    inputs proposed in the v0.3 brief will be absent far more often than not -
+    so this is deliberately general rather than a mobility special case.
+
+    Returning None rather than 0.0 matters: 0.0 is a baseline of "terrible", and
+    every drop would be measured against it. None means "no baseline", which the
+    score reads as no signal.
+    """
+    present = [v for v in values if v is not None]
+    return statistics.mean(present) if present else None
+
+
 @dataclass
 class BaselineSummary:
     """The pet's own recent normal, computed from history. Section 4.3."""
@@ -145,12 +185,19 @@ class BaselineSummary:
     avg_energy: Optional[float] = None
     avg_sleep: Optional[float] = None
     avg_activity: Optional[float] = None
+    avg_mobility: Optional[float] = None
+    # How many check-ins actually carried a mobility reading. The four original
+    # indicators are required, so `n_checkins` speaks for them; mobility can be
+    # absent from any number of them and the score needs to know how thin the
+    # comparison is before it leans on it.
+    n_mobility: int = 0
 
     @classmethod
     def from_history(cls, history: List["CheckInData"], min_checkins: int = 4) -> "BaselineSummary":
         n = len(history)
         if n == 0:
             return cls(n_checkins=0, has_baseline=False)
+        mobility = [getattr(h, "mobility_score", None) for h in history]
         return cls(
             n_checkins=n,
             has_baseline=n >= min_checkins,
@@ -158,6 +205,8 @@ class BaselineSummary:
             avg_energy=statistics.mean(h.energy_score for h in history),
             avg_sleep=statistics.mean(h.sleep_quality_score for h in history),
             avg_activity=statistics.mean(h.activity_minutes for h in history),
+            avg_mobility=_mean_where_present(mobility),
+            n_mobility=sum(1 for m in mobility if m is not None),
         )
 
 

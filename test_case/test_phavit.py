@@ -54,6 +54,7 @@ from phavit.scoring import (
     BODY_STATUS_WEIGHT_CAP,
     DATA_QUALITY_DRIVERS,
     NO_DRIVERS,
+    INDICATOR_FIELDS,
     NO_EMERGENCY_SENTENCE,
     VitalityScoreEngine,
     WEIGHT_RECHECK_DRIVER,
@@ -73,6 +74,18 @@ from phavit.weight import (
 )
 
 TEST_DIR = Path(__file__).resolve().parent
+
+
+def indicator_total(w) -> float:
+    """
+    Sum of the weights sharing the 1.0 budget, driven off INDICATOR_FIELDS.
+
+    Every one of these assertions used to name the four fields by hand, so
+    adding mobility broke four tests that were each still correct about what
+    they meant. Reading the field list from the engine means the next indicator
+    does not.
+    """
+    return sum(getattr(w, f) for f in INDICATOR_FIELDS)
 
 VALID_BANDS = {
     "Bright Green", "Medium Green", "Watch", "Action Needed", "Building Baseline",
@@ -200,6 +213,10 @@ def load_checkin(c: dict) -> CheckInData:
         energy_score=c["energy_score"],
         sleep_quality_score=c["sleep_quality_score"],
         activity_minutes=c["activity_minutes"],
+        # Absent -> None, which the engine reads as "no mobility signal" and
+        # scores exactly as v0.2 did. Defaulting to a number here would silently
+        # move every older fixture's score.
+        mobility_score=c.get("mobility_score"),
         toileting_status=c.get("toileting_status", "normal"),
         water_intake_status=c.get("water_intake_status", "normal"),
         blood_in_stool=c.get("blood_in_stool", False),
@@ -738,8 +755,7 @@ def test_loss_faster_than_the_plan_allows_still_escalates():
 # --------------------------------------------------------------------------- #
 def test_every_profile_sums_to_one():
     for name, profile in BASE_PROFILES.items():
-        total = profile.appetite + profile.energy + profile.sleep + profile.activity
-        assert abs(total - 1.0) < 1e-9, name
+        assert abs(indicator_total(profile) - 1.0) < 1e-9, name
 
 
 def test_body_status_bump_renormalises():
@@ -749,8 +765,7 @@ def test_body_status_bump_renormalises():
     assert heavy.body_status in ("above_reference", "well_above_reference")
 
     w = VitalityScoreEngine(pet, [], weight_trend=heavy)._select_weights()
-    total = w.appetite + w.energy + w.sleep + w.activity
-    assert abs(total - 1.0) < 1e-9
+    assert abs(indicator_total(w) - 1.0) < 1e-9
     assert w.activity > BASE_PROFILES["standard"].activity
 
 
@@ -874,10 +889,9 @@ def test_amplified_profiles_still_sum_to_one():
     """The renormalisation has to survive the larger bump too."""
     for status in ("above_reference", "well_above_reference"):
         w = _weights_for(status, "gain", -6.0)
-        total = w.appetite + w.energy + w.sleep + w.activity
-        assert abs(total - 1.0) < 1e-9, status
+        assert abs(indicator_total(w) - 1.0) < 1e-9, status
     w = _weights_for("below_reference", "loss", 6.0)
-    assert abs(w.appetite + w.energy + w.sleep + w.activity - 1.0) < 1e-9
+    assert abs(indicator_total(w) - 1.0) < 1e-9
 
 
 def test_a_decayed_trend_no_longer_steers_the_emphasis():
@@ -1580,8 +1594,7 @@ def test_below_reference_shifts_appetite_and_stays_normalised():
         pet, make_history(pet.pet_id, 4), weight_trend=under)._select_weights()
 
     assert shifted.appetite > plain.appetite
-    total = shifted.appetite + shifted.energy + shifted.sleep + shifted.activity
-    assert abs(total - 1.0) < 1e-9
+    assert abs(indicator_total(shifted) - 1.0) < 1e-9
     # An appetite drop therefore costs an underweight pet more.
     assert score_with(under, appetite_score=3).score < \
            score_with(None, appetite_score=3).score
@@ -1868,6 +1881,349 @@ def test_every_prompted_field_is_read_by_the_engine():
     )
     ignored = sorted(f for f in OWNER_PROMPTED_FIELDS if f not in source)
     assert not ignored, f"fields asked of the owner and read by no engine code: {ignored}"
+
+
+# =========================================================================== #
+#                                                                             #
+#   SECTION 19 - MOBILITY AS A FIFTH WEEKLY INDICATOR (v0.3 Phase 2)          #
+#                                                                             #
+# Mobility is how WELL the pet moves, measured separately from how MUCH        #
+# (activity_minutes). Every weight and threshold below is a placeholder        #
+# pending Decision 1 - these tests pin the STRUCTURE (absent data is neutral,  #
+# the baseline excludes the current reading, pain outranks mobility) so the    #
+# numbers can change without the behaviour drifting.                          #
+# =========================================================================== #
+from phavit.models import BaselineSummary  # noqa: E402
+from phavit.red_flags import (  # noqa: E402
+    MIN_MOBILITY_BASELINE,
+    MOBILITY_DROP_URGENT,
+    MOBILITY_LOW,
+    URINARY_SAFETY_NOTE,
+)
+
+# The v0.2 four-indicator profiles. Dropping mobility must reproduce them
+# exactly, or every pet without mobility data quietly changes score.
+V02_PROFILES = {
+    "standard": (0.30, 0.30, 0.20, 0.20),
+    "high_energy": (0.20, 0.25, 0.10, 0.45),
+}
+
+
+def mobility_history(pet_id: str, readings, **kw) -> List[CheckInData]:
+    """Stable history with one mobility reading (or None) per check-in, oldest first."""
+    hist = make_history(pet_id, len(readings), **kw)
+    return [dataclasses.replace(h, mobility_score=m) for h, m in zip(hist, readings)]
+
+
+# --- Weighting profiles ---------------------------------------------------- #
+def test_dropping_mobility_reproduces_the_v02_weights_exactly():
+    for name, profile in BASE_PROFILES.items():
+        w = profile.without("mobility")
+        got = (w.appetite, w.energy, w.sleep, w.activity)
+        assert all(abs(a - b) < 1e-9 for a, b in zip(got, V02_PROFILES[name])), (name, got)
+        assert w.mobility == 0.0
+        assert abs(indicator_total(w) - 1.0) < 1e-9
+
+
+def test_mobility_share_is_not_breed_dependent():
+    """P2.8: stiffness means the same in a Collie and a Pug, so no high-energy bump."""
+    assert BASE_PROFILES["standard"].mobility == BASE_PROFILES["high_energy"].mobility
+
+
+# --- Baseline -------------------------------------------------------------- #
+def test_mobility_baseline_averages_only_recorded_readings():
+    b = BaselineSummary.from_history(mobility_history("p", [None, 4, None, 2]))
+    assert b.avg_mobility == 3
+    assert b.n_mobility == 2
+    assert b.n_checkins == 4        # the four required vitals are unaffected
+
+
+def test_mobility_baseline_with_no_readings_is_none_not_zero():
+    """0.0 would be a baseline of 'terrible'; None means no comparison at all."""
+    b = BaselineSummary.from_history(mobility_history("p", [None] * 4))
+    assert b.avg_mobility is None
+    assert b.n_mobility == 0
+    assert b.avg_appetite == 4
+
+
+# --- Absent data is neutral ------------------------------------------------ #
+def test_no_mobility_data_scores_exactly_as_v02():
+    """The existing appetite-drop test pins 46 with the v0.2 0.30 weight."""
+    pet = make_pet()
+    r = process_checkin(pet, make_history(pet.pet_id, 4),
+                        mk_checkin(pet.pet_id, appetite_score=1))
+    assert r.score == 46            # 100 - 3 * 0.30 * 60
+
+
+def test_current_mobility_without_a_baseline_is_ignored():
+    """First week the question is answered: nothing to compare against yet."""
+    pet = make_pet()
+    hist = make_history(pet.pet_id, 4)                       # no mobility at all
+    for m in (1, 3, 5):
+        r = process_checkin(pet, hist, mk_checkin(pet.pet_id, mobility_score=m))
+        assert r.score == 100, m
+        assert r.override is None, m
+
+
+def test_baseline_without_a_current_reading_is_ignored():
+    """A week the owner skipped the question is no signal, not a drop."""
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=None))
+    assert r.score == 100
+    assert r.override is None
+
+
+def test_a_single_previous_mobility_reading_is_not_a_baseline():
+    """
+    Score and red flag share one bar (MIN_MOBILITY_BASELINE). With only one
+    earlier answer, a 1-point fall must not cost score any more than it can
+    raise a flag - and once a second reading exists, it does.
+    """
+    pet = make_pet()
+    thin = make_history(pet.pet_id, 3) + mobility_history(pet.pet_id, [4])
+    r = process_checkin(pet, thin, mk_checkin(pet.pet_id, mobility_score=3))
+    assert r.score == 100
+    assert "moving less easily than usual" not in r.drivers
+
+    enough = make_history(pet.pet_id, 2) + mobility_history(pet.pet_id, [4, 4])
+    r = process_checkin(pet, enough, mk_checkin(pet.pet_id, mobility_score=3))
+    assert r.score == 88
+
+
+def test_answering_mobility_redistributes_rather_than_adds_weight():
+    """
+    The same appetite drop costs less once mobility takes its 0.20 share, because
+    appetite falls from 0.30 to 0.24. This is the score ripple Decision 1 has to
+    accept or change: an owner who answers the mobility question sees a gentler
+    score for the same appetite drop.
+    """
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, appetite_score=1, mobility_score=4))
+    assert r.score == 57            # round(100 - 3 * 0.24 * 60)
+
+
+# --- Scoring --------------------------------------------------------------- #
+def test_a_one_point_mobility_drop_costs_its_share():
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=3))
+    assert r.score == 88            # 100 - 1 * 0.20 * 60
+    assert r.band == "Bright Green"
+    assert "moving less easily than usual" in r.drivers
+    assert r.override is None       # 1 point is below MOBILITY_DROP_URGENT
+    _assert_no_disease_terms(r.explanation)
+
+
+def test_mobility_costs_the_same_for_high_energy_breeds():
+    pet = make_pet(high_energy=True)
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=3))
+    assert r.score == 88
+
+
+def test_mobility_improvement_never_raises_or_lowers_the_score():
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [3, 3, 3, 3]),
+                        mk_checkin(pet.pet_id, mobility_score=5))
+    assert r.score == 100
+    assert r.drivers[0] == NO_DRIVERS
+
+
+def test_mobility_is_separate_from_activity():
+    """The whole point of the indicator: a dog doing its usual hour while stiff."""
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=3, activity_minutes=60))
+    assert "moving less easily than usual" in r.drivers
+    assert "activity below usual" not in r.drivers
+
+
+def test_mobility_joins_the_compound_decline_tally():
+    pet = make_pet()
+    hist = mobility_history(pet.pet_id, [4, 4, 4, 4])
+    appetite_only = process_checkin(pet, hist,
+                                    mk_checkin(pet.pet_id, appetite_score=3, mobility_score=4))
+    both = process_checkin(pet, hist,
+                           mk_checkin(pet.pet_id, appetite_score=3, mobility_score=3))
+    assert appetite_only.score == 86                         # round(100 - 14.4)
+    assert "several indicators declining together" not in appetite_only.drivers
+    assert both.score == 62                                  # round(100 - 14.4 - 12 - 12)
+    assert both.band == "Watch"
+    assert "several indicators declining together" in both.drivers
+
+
+# --- Red flag, path 1: a fall from the pet's own baseline ------------------ #
+def test_a_two_point_mobility_fall_is_urgent():
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=4 - int(MOBILITY_DROP_URGENT)))
+    assert r.override.trigger == "mobility_decline"
+    assert r.override.severity_tier == "urgent"
+    assert r.score is None
+    assert r.band == "Action Needed"
+    _assert_no_disease_terms(r.explanation)
+    _assert_no_disease_terms(r.override.clinical_reason_for_escalation)
+
+
+def test_mobility_fall_needs_enough_previous_readings():
+    """One earlier reading is not a baseline the red flag will trust."""
+    pet = make_pet()
+    readings = [None] * (4 - (MIN_MOBILITY_BASELINE - 1)) + [5] * (MIN_MOBILITY_BASELINE - 1)
+    r = process_checkin(pet, mobility_history(pet.pet_id, readings),
+                        mk_checkin(pet.pet_id, mobility_score=3))
+    assert r.override is None
+
+
+def test_mobility_baseline_excludes_the_current_reading():
+    """
+    Previous [4, 4] -> baseline 4, a fall of 2, urgent. If the current 2 were
+    folded in, the baseline would be 3.33 and the fall 1.33 - no flag.
+    """
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [None, None, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=2))
+    assert r.override.trigger == "mobility_decline"
+
+
+# --- Red flag, path 2: persistently low ------------------------------------ #
+def test_an_already_stiff_pet_is_still_caught():
+    """
+    A pet that joined stiff has no better baseline to fall from, so path 1 is
+    blind to it. These are the osteoarthritic dogs the -2.66 effect is about.
+    """
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [2, 2, 2, 2]),
+                        mk_checkin(pet.pet_id, mobility_score=MOBILITY_LOW))
+    assert r.override.trigger == "persistent_low_mobility"
+    assert r.override.severity_tier == "urgent"
+    assert r.score is None
+    _assert_no_disease_terms(r.explanation)
+
+
+def test_a_single_low_mobility_week_is_not_persistent():
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [3, 3, 3, 3]),
+                        mk_checkin(pet.pet_id, mobility_score=2))
+    assert r.override is None                                 # fall of 1, no prior low
+    assert r.score == 88
+
+
+def test_persistent_low_only_looks_back_three_checkins():
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [2, 3, 3, 3]),
+                        mk_checkin(pet.pet_id, mobility_score=2))
+    assert r.override is None
+
+
+def test_unanswered_weeks_do_not_count_as_low():
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [2, None, None, None]),
+                        mk_checkin(pet.pet_id, mobility_score=2))
+    assert r.override is None
+
+
+# --- Precedence ------------------------------------------------------------ #
+def test_reported_pain_outranks_the_mobility_rule():
+    """P2.7: a stiff dog with reported pain gets the pain pathway."""
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=1,
+                                   pain_or_discomfort_signs=True))
+    assert r.override.trigger == "pain_signs"
+    assert r.override.severity_tier == "urgent"
+
+
+def test_emergency_outranks_the_mobility_rule():
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=1, collapse=True))
+    assert r.override.severity_tier == "emergency"
+    assert r.override.trigger == "collapse"
+
+
+# --- Phase 1 x Phase 2: urinary signs alongside a mobility fall ------------ #
+# The engine returns ONE flag per check-in, so rule order decides what the owner
+# is told. These pin the order between the two phases so a later reshuffle of
+# the rule chain cannot quietly bury a urinary sign under a mobility message.
+def test_no_urination_outranks_a_mobility_fall():
+    """A Phase 1 emergency sign must win over the Phase 2 urgent rule."""
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=2, no_urination_24h=True))
+    assert r.override.trigger == "no_urination_24h"
+    assert r.override.severity_tier == "emergency"
+    assert r.score is None
+
+
+def test_straining_to_urinate_outranks_a_mobility_fall():
+    """Both urgent: straining is ranked first among urgent rules and keeps that place."""
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=2, straining_to_urinate=True))
+    assert r.override.trigger == "straining_to_urinate"
+    assert r.override.severity_tier == "urgent"
+
+
+def test_thirst_and_toileting_outranks_a_mobility_fall():
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=2,
+                                   water_intake_status="increased",
+                                   toileting_status="more_frequent"))
+    assert r.override.trigger == "increased_thirst_and_toileting"
+
+
+def test_mobility_fall_carries_the_urinary_note_when_toileting_is_reduced():
+    """
+    Mobility (urgent) outranks single-week reduced toileting (monitor), so the
+    owner sees the mobility message. It must still carry the urinary safety note
+    the monitor advisory would have given, or that line is lost entirely.
+    """
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=2,
+                                   toileting_status="less_frequent"))
+    assert r.override.trigger == "mobility_decline"
+    assert r.override.severity_tier == "urgent"
+    assert URINARY_SAFETY_NOTE in r.override.recommended_user_pathway
+    _assert_no_disease_terms(r.override.recommended_user_pathway)
+
+
+def test_persistent_low_mobility_also_carries_the_urinary_note():
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [2, 2, 2, 2]),
+                        mk_checkin(pet.pet_id, mobility_score=2,
+                                   toileting_status="less_frequent"))
+    assert r.override.trigger == "persistent_low_mobility"
+    assert URINARY_SAFETY_NOTE in r.override.recommended_user_pathway
+
+
+def test_mobility_message_has_no_urinary_note_when_toileting_is_normal():
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=2))
+    assert URINARY_SAFETY_NOTE not in r.override.recommended_user_pathway
+
+
+def test_reduced_toileting_advisory_still_carries_its_safety_note():
+    """Without mobility data the Phase 1 monitor rule is unchanged."""
+    pet = make_pet()
+    r = process_checkin(pet, make_history(pet.pet_id, 4),
+                        mk_checkin(pet.pet_id, toileting_status="less_frequent"))
+    assert r.override.trigger == "reduced_toileting"
+    assert r.override.severity_tier == "monitor"
+    assert URINARY_SAFETY_NOTE in r.override.recommended_user_pathway
+
+
+def test_mobility_red_flag_does_not_fire_on_a_normal_week():
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [4, 4, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=4))
+    assert r.override is None
+    assert r.score == 100
+    assert r.band == "Bright Green"
 
 
 # --------------------------------------------------------------------------- #

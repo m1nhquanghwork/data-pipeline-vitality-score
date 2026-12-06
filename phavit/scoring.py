@@ -16,6 +16,7 @@ from .models import (
     VitalityScoreResult,
     WeightTrendResult,
 )
+from .red_flags import MIN_MOBILITY_BASELINE
 from .weight import (
     MAX_WEIGHT_PENALTY,
     declining_strength,
@@ -103,15 +104,22 @@ ADVERSE_TREND_EMPHASIS = 1.5
 COMPOUND_DECLINE_DEDUCTION = 12.0
 
 
+# The indicator weights that share the 1.0 budget. Held as a tuple and iterated
+# rather than named field by field, so adding the next indicator is a one-line
+# change here instead of an edit in normalised(), in every caller that sums the
+# weights, and in every test that checks the sum.
+INDICATOR_FIELDS = ("appetite", "energy", "sleep", "activity", "mobility")
+
+
 @dataclass(frozen=True)
 class Weights:
     """
-    One breed-aware weighting profile. The four indicator weights always sum to
-    1.0 so profiles stay directly comparable (report section 8.2).
+    One breed-aware weighting profile. The indicator weights in INDICATOR_FIELDS
+    always sum to 1.0 so profiles stay directly comparable (report section 8.2).
 
-    `weight_cap_multiplier` is deliberately NOT one of those four and is not
-    renormalised with them. Body weight is not a fifth share of the same budget:
-    the four indicators split how much a behavioural change can cost, while the
+    `weight_cap_multiplier` is deliberately NOT one of them and is not
+    renormalised with them. Body weight is not another share of the same budget:
+    the indicators split how much a behavioural change can cost, while the
     weight ramp is a separate term added on top. Folding it into the sum would
     have raised the weight of one profile by lowering the others, which is a
     different claim from the one intended here.
@@ -120,32 +128,69 @@ class Weights:
     energy: float
     sleep: float
     activity: float
+    mobility: float
     activity_drop_threshold: float = ACTIVITY_DROP_THRESHOLD
     weight_cap_multiplier: float = 1.0
 
+    def total(self) -> float:
+        return sum(getattr(self, f) for f in INDICATOR_FIELDS)
+
     def normalised(self) -> "Weights":
         """
-        Rescale the four indicator weights back to a sum of 1.0.
+        Rescale the indicator weights back to a sum of 1.0.
 
-        This is load-bearing. Bumping activity without renormalising raises the
-        total above 1.0, which makes the score uniformly harsher rather than
-        simply re-prioritising activity - a different, and worse, behaviour.
+        This is load-bearing in both directions. Bumping activity without
+        renormalising raises the total above 1.0, which makes the score
+        uniformly harsher rather than simply re-prioritising activity. Dropping
+        an indicator without renormalising lowers the total below 1.0, which
+        makes it uniformly gentler - see `without()`.
         """
-        total = self.appetite + self.energy + self.sleep + self.activity
+        total = self.total()
         if total <= 0:
             return self
-        return replace(
-            self,
-            appetite=self.appetite / total,
-            energy=self.energy / total,
-            sleep=self.sleep / total,
-            activity=self.activity / total,
-        )
+        return replace(self, **{f: getattr(self, f) / total for f in INDICATOR_FIELDS})
+
+    def without(self, *fields: str) -> "Weights":
+        """
+        The profile with these indicators carrying no weight, renormalised.
+
+        This is how an indicator that the pet has no data for stops counting.
+        Renormalising is the whole point: simply zeroing mobility would leave the
+        indicator weights summing to 0.80, and since the score starts at 100 and
+        subtracts, a budget under 1.0 means every pet without mobility data
+        quietly scores HIGHER than it did before the field existed. Adding an
+        input must not inflate the scores of the pets who have no data for it.
+
+        With the placeholder profiles below, dropping mobility reproduces the
+        v0.2 four-indicator weights exactly - see BASE_PROFILES.
+        """
+        zeroed = replace(self, **{f: 0.0 for f in fields})
+        return zeroed.normalised()
 
 
+# PROVISIONAL placeholders pending Decision 1 of the v0.3 brief, which asks what
+# weight mobility should carry relative to appetite, energy and activity. These
+# are an engineering stand-in and carry no clinical claim.
+#
+# Mobility is given 0.20 and the remaining 0.80 is split in the SAME RATIO as
+# the v0.2 four-indicator profiles (3:3:2:2 standard, 4:5:2:9 high-energy). That
+# is deliberate and worth keeping whatever Decision 1 lands on: it means
+# `without("mobility")` returns exactly the v0.2 weights, so a pet with no
+# mobility data scores identically to v0.2 and the entire existing fixture suite
+# keeps its expected scores. The alternative - picking round numbers - would have
+# moved every score in the product on a placeholder nobody has signed off.
+#
+# Mobility gets the SAME 0.20 in both profiles, which is the answer to the
+# second half of Decision 1 (does the high-energy activity bump apply to
+# mobility?). Our recommendation is no: the activity bump exists because a
+# Collie losing a quarter of its activity minutes means more than a Pug losing
+# the same, whereas stiffness means the same thing in both. If mobility should
+# vary by pet at all, the brief's own evidence points at AGE rather than breed,
+# since the -2.66 effect was against osteoarthritis. Age is already available
+# via PetProfile.birth_date; we have not built it, because that is Decision 1.
 BASE_PROFILES = {
-    "high_energy": Weights(0.20, 0.25, 0.10, 0.45),
-    "standard": Weights(0.30, 0.30, 0.20, 0.20),
+    "high_energy": Weights(0.16, 0.20, 0.08, 0.36, 0.20),
+    "standard": Weights(0.24, 0.24, 0.16, 0.16, 0.20),
 }
 
 
@@ -173,7 +218,7 @@ class VitalityScoreEngine:
         # exactly as it did before weight existed.
         self.weight_trend = weight_trend
 
-    def _select_weights(self, at=None) -> Weights:
+    def _select_weights(self, at=None, has_mobility: bool = True) -> Weights:
         """
         Pick the weighting profile for this pet.
 
@@ -195,8 +240,17 @@ class VitalityScoreEngine:
         go on steering which indicators matter. `at` is the current check-in
         date; passing None skips the direction step entirely, which is what
         callers that only want the base profile want.
+
+        `has_mobility` drops the mobility share and redistributes it BEFORE any
+        body-status bump is applied. The order matters: dropping it first means a
+        pet with no mobility data goes through exactly the v0.2 pipeline - v0.2
+        weights, then the same bump, then the same renormalisation - so the
+        weighting shift behaves identically to before the field existed. Dropping
+        it afterwards would leave the bumped profiles subtly different.
         """
         profile = BASE_PROFILES["high_energy" if self.pet.is_high_energy else "standard"]
+        if not has_mobility:
+            profile = profile.without("mobility")
 
         trend = self.weight_trend
         body_status = trend.body_status if trend else None
@@ -269,9 +323,25 @@ class VitalityScoreEngine:
                 0.0, (baseline.avg_activity - current.activity_minutes) / baseline.avg_activity
             )
 
+        # Mobility needs BOTH a current reading and a baseline to compare it
+        # against. Missing either is no signal, not a zero: its weight is
+        # redistributed across the other indicators so the pet scores exactly as
+        # it did in v0.2 rather than more gently.
+        # The baseline must also rest on MIN_MOBILITY_BASELINE readings, the same
+        # bar the red-flag rule uses: a single previous answer is one owner's
+        # impression on one week, not a normal to measure a fall against.
+        has_mobility = (
+            current.mobility_score is not None
+            and baseline.avg_mobility is not None
+            and baseline.n_mobility >= MIN_MOBILITY_BASELINE
+        )
+        drop_mobility = (
+            max(0.0, baseline.avg_mobility - current.mobility_score) if has_mobility else 0.0
+        )
+
         # Breed-aware weights (each set sums to 1.0), shifted towards activity when
         # the pet is above their breed weight reference.
-        w = self._select_weights(current.timestamp)
+        w = self._select_weights(current.timestamp, has_mobility=has_mobility)
 
         score = 100.0
         drivers: List[str] = []
@@ -280,6 +350,7 @@ class VitalityScoreEngine:
         score -= drop_energy * w.energy * DEVIATION_WEIGHT
         score -= drop_sleep * w.sleep * DEVIATION_WEIGHT
         score -= drop_activity_frac * w.activity * DEVIATION_WEIGHT
+        score -= drop_mobility * w.mobility * DEVIATION_WEIGHT
 
         activity_dropped = drop_activity_frac >= w.activity_drop_threshold
 
@@ -303,6 +374,11 @@ class VitalityScoreEngine:
             drivers.append("sleep quality below usual")
         if activity_dropped:
             drivers.append("activity below usual")
+        if drop_mobility >= 1:
+            # Worded as how they are moving, not how much. "activity below usual"
+            # on a dog doing its usual hour but limping would be wrong, and the
+            # separation between the two is the point of the whole indicator.
+            drivers.append("moving less easily than usual")
         if w_penalty > 0:
             # Name the direction. "weight below usual" on a pet who has gained
             # would be worse than saying nothing at all.
@@ -327,11 +403,15 @@ class VitalityScoreEngine:
         # full deduction and three or more still give the same, exactly as the
         # boolean count did, while a fading weight signal now tapers instead of
         # falling off a cliff.
+        # Mobility joins this tally unconditionally, unlike weight GAIN which is
+        # excluded: a fall in mobility is unambiguously a decline, so it can only
+        # ever corroborate the other indicators falling, never contradict them.
         declining = (
             float(drop_appetite >= 1)
             + float(drop_energy >= 1)
             + float(drop_sleep >= 1)
             + float(activity_dropped)
+            + float(drop_mobility >= 1)
             + declining_strength(self.weight_trend, current.timestamp)
         )
         if declining > 1.0:
