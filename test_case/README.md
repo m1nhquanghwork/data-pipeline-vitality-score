@@ -1,6 +1,6 @@
 # `test_phavit.py` — how to run it and how to add to it
 
-The test suite for the PHAIVIT engine. **160 tests** covering the scoring math, the red-flag safety net, the weight subsystem and the plain-English explanation layer, plus **40 JSON scenarios** that a vet or product reviewer can read and check without opening any Python.
+The test suite for the PHAIVIT engine. **196 tests** covering the scoring math, the red-flag safety net, the weight subsystem and the plain-English explanation layer, plus **45 JSON scenarios** that a vet or product reviewer can read and check without opening any Python.
 
 Everything lives in one file on purpose. The three layers are only meaningful together — a change to the weight thresholds can move a red-flag tier, which changes which band the owner sees — so splitting the suite would hide exactly the interactions worth testing.
 
@@ -15,7 +15,7 @@ python -m pytest test_case/test_phavit.py -q
 ```
 
 ```
-160 passed in 0.70s
+196 passed in 0.87s
 ```
 
 **Without pytest installed.** The file has its own runner, so it works on a machine with nothing but Python:
@@ -27,7 +27,7 @@ python test_case/test_phavit.py
 ```
   PASS  test_a_supplied_trend_takes_precedence_over_the_checkin_stream
   ...
-160/160 passed
+196/196 passed
 ```
 
 It exits non-zero on failure, so it drops straight into CI.
@@ -56,6 +56,8 @@ You can run from the repo root or from inside `test_case/` — a `conftest.py` i
 | 16–17 | 38 | Core engine coverage outside weight: the explanation layer, weight arriving on the check-in stream, and the data-quality prompts |
 | 18 | 17 | **v0.3 Phase 1** — urinary signs, the toileting rules, and the two structural guards against dead fields and unreachable emergency signs |
 | 19 | 36 | **v0.3 Phase 2** — mobility: absent data scores exactly as v0.2, an out-of-range value (a skipped-question 0, a typo of 9) is read as absent rather than as a fall, the baseline skips unanswered weeks and excludes the current reading, the two urgent routes (a fall of 2 or more, persistently low), pain/emergency taking priority, and the Phase 1 urinary signs keeping priority over mobility (with the urinary safety note carried onto the mobility message when toileting is reduced). Weights and thresholds are placeholders pending Decision 1 |
+| 20 | 28 | **v0.3 Phase 3** — rotating happy / relaxed / sociable inputs: the calendar-based scheduler (including a missed week and a 3-week cycle), the shared decay curve and weight staleness unchanged by it, the per-field unlock at 3 earlier readings, out-of-range answers as no signal, the capped penalty outside the indicator budget, carry-forward between askings and fade-out once overdue, and the safety net untouched. All constants are placeholders pending Decision 3 |
+| 21 | 8 | **v0.3 cross-phase** — Phases 1, 2 and 3 on the same pet: the rotating questions covered by Phase 1's dead-field guard, mobility and rotating fields agreeing on what counts as an answer, the mobility and rotating penalties adding independently, a rotating fall not completing a compound pair, urgent and emergency flags still withholding the score, the monitor advisory keeping both the rotating penalty and the urinary safety copy, and (pinned for Decision 1) chronic low mobility hiding the rotating signal |
 
 Two rules the whole suite enforces, worth knowing before you change anything:
 

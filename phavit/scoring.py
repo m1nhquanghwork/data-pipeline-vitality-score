@@ -18,6 +18,7 @@ from .models import (
     scale_reading,
 )
 from .red_flags import MIN_MOBILITY_BASELINE
+from .rotation import rotating_penalty
 from .weight import (
     MAX_WEIGHT_PENALTY,
     declining_strength,
@@ -369,6 +370,19 @@ class VitalityScoreEngine:
         )
         score -= w_penalty
 
+        # Rotating emotional and social inputs (v0.3 Phase 3). Like weight, a
+        # capped term OUTSIDE the 1.0 indicator budget, carried forward between
+        # askings and faded once overdue - see rotation.py. Zero for any field
+        # with fewer than MIN_ROTATING_READINGS earlier readings, so a pet with
+        # no rotating data scores exactly as before.
+        #
+        # Deliberately NOT in the compound-decline tally below: a reading can be
+        # weeks old, and letting it complete a "several indicators declining
+        # together" pair would make a month-old answer cost a weekly-sized 12
+        # points. Whether it should corroborate at reduced strength is Decision 3.
+        r_penalty, rotating_drivers = rotating_penalty(self.history, current)
+        score -= r_penalty
+
         if drop_appetite >= 1:
             drivers.append("appetite below usual")
         if drop_energy >= 1:
@@ -387,6 +401,7 @@ class VitalityScoreEngine:
             # would be worse than saying nothing at all.
             gained = self.weight_trend is not None and self.weight_trend.direction == "gain"
             drivers.append("weight above usual" if gained else "weight below usual")
+        drivers.extend(rotating_drivers)
 
         # Weight data quality. Neither of these is a wellbeing judgement - they
         # tell the owner what the score could not see, rather than passing

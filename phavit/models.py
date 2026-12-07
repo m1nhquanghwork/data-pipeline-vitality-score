@@ -101,6 +101,20 @@ class CheckInData:
     weight_kg: Optional[float] = None
     owner_concern_level: Optional[int] = None    # 1-5 owner subjective worry, advisory only
 
+    # --- Rotating emotional and social inputs (1-5), v0.3 Phase 3 ---
+    # Three of the Schmutz et al. (2022) daytime domains PHAIVIT had none of.
+    # Asked ONE PER WEEK on a fixed cycle (see rotation.py), so each is present
+    # on roughly one check-in in four and absent, by design, on the rest. None
+    # therefore means "not asked this week", never "scored badly".
+    #
+    # FIELD NAMES AND QUESTIONS ARE PLACEHOLDERS pending Decision 3, which asks
+    # which single item best proxies each domain. The engine treats the three
+    # identically, so renaming them is a change to rotation.ROTATING_FIELDS and
+    # these three lines, nothing else.
+    happy_score: Optional[int] = None
+    relaxed_score: Optional[int] = None
+    sociable_score: Optional[int] = None
+
 
 # Fields the weekly check-in flow MUST put in front of the owner.
 #
@@ -155,6 +169,14 @@ OWNER_PROMPTED_FIELDS = frozenset({
     "pain_or_discomfort_signs",
     "no_urination_24h",
     "straining_to_urinate",
+    # Rotating emotional and social inputs (v0.3 Phase 3). Put in front of the
+    # owner one per week rather than every week - rotation.question_due() says
+    # which - but they ARE asked, so they belong here: a rotating question the
+    # engine stopped reading is the same dead-field failure as toileting_status.
+    # Must equal rotation.ROTATING_FIELDS; a test holds the two together.
+    "happy_score",
+    "relaxed_score",
+    "sociable_score",
 })
 
 

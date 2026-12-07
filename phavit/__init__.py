@@ -30,6 +30,7 @@ from .weight import (
     signal_quality,
 )
 from .pipeline import process_checkin
+from .rotation import question_due, ROTATING_FIELDS
 
 __all__ = [
     "PetProfile",
@@ -52,4 +53,6 @@ __all__ = [
     "declining_strength",
     "signal_quality",
     "process_checkin",
+    "question_due",
+    "ROTATING_FIELDS",
 ]

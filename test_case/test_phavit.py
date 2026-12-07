@@ -235,6 +235,10 @@ def load_checkin(c: dict) -> CheckInData:
         straining_to_urinate=c.get("straining_to_urinate", False),
         weight_kg=c.get("weight_kg"),
         owner_concern_level=c.get("owner_concern_level"),
+        # v0.3 Phase 3: absent on most check-ins by design.
+        happy_score=c.get("happy_score"),
+        relaxed_score=c.get("relaxed_score"),
+        sociable_score=c.get("sociable_score"),
     )
 
 
@@ -1875,9 +1879,16 @@ def test_every_prompted_field_is_read_by_the_engine():
     ever consulted" is not observable from the outside - which is how it went
     unnoticed for a whole version.
     """
+    # Every engine module, discovered rather than listed. The list used to be
+    # hard-coded to four files, so when v0.3 Phase 3 put its reads in a new
+    # rotation.py the guard could not see them at all. models.py is excluded
+    # because it DECLARES every field - scanning it would pass everything.
+    # __init__.py only re-exports.
+    package = Path(__file__).resolve().parents[1] / "phavit"
     source = "".join(
-        (Path(__file__).resolve().parents[1] / "phavit" / name).read_text(encoding="utf-8")
-        for name in ("scoring.py", "red_flags.py", "weight.py", "pipeline.py")
+        p.read_text(encoding="utf-8")
+        for p in sorted(package.glob("*.py"))
+        if p.name not in ("models.py", "__init__.py")
     )
     ignored = sorted(f for f in OWNER_PROMPTED_FIELDS if f not in source)
     assert not ignored, f"fields asked of the owner and read by no engine code: {ignored}"
@@ -2242,8 +2253,10 @@ def test_scale_reading_accepts_only_the_1_to_5_scale():
         assert scale_reading(mk_checkin(mobility_score=v), "mobility_score") == v, v
     for v in OUT_OF_RANGE_MOBILITY + [None]:
         assert scale_reading(mk_checkin(mobility_score=v), "mobility_score") is None, v
-    # A field the check-in does not have at all is absent, not an error.
-    assert scale_reading(mk_checkin(), "happy_score") is None
+    # A field the check-in does not have at all is absent, not an error. (This
+    # used `happy_score` until Phase 3 added that field to the model.)
+    assert not hasattr(mk_checkin(), "no_such_score")
+    assert scale_reading(mk_checkin(), "no_such_score") is None
 
 
 def test_out_of_range_current_mobility_scores_as_if_absent():
@@ -2287,6 +2300,423 @@ def test_a_genuine_fall_still_fires_beside_out_of_range_history():
                         mk_checkin(pet.pet_id, mobility_score=2))
     assert r.override.trigger == "mobility_decline"
     assert r.override.severity_tier == "urgent"
+
+
+# --------------------------------------------------------------------------- #
+# 20. v0.3 Phase 3: rotating emotional and social inputs                       #
+# --------------------------------------------------------------------------- #
+# Every constant under test is a placeholder pending Decision 3. Tests are
+# written against the constants, not literal numbers, wherever the number is
+# the decision rather than the behaviour.
+import dataclasses  # noqa: E402
+from phavit import rotation as rot  # noqa: E402
+from phavit.cadence import linear_decay  # noqa: E402
+from phavit.rotation import (  # noqa: E402
+    MAX_ROTATING_PENALTY,
+    MIN_ROTATING_READINGS,
+    ROTATING_DRIVERS,
+    ROTATING_FIELD_CAP,
+    ROTATING_FIELDS,
+    ROTATING_POINTS_PER_UNIT,
+    ROTATING_STALE_WEEKS,
+    ROTATION_CYCLE_WEEKS,
+    field_signal,
+    question_due,
+    rotation_slot,
+)
+
+ROT_START = datetime(2026, 1, 5, 9, 0)      # a Monday; week 0 of the cycle
+
+
+def week(i: int, day: int = 0) -> datetime:
+    return ROT_START + timedelta(weeks=i, days=day)
+
+
+def rot_checkin(pet_id: str, i: int, value=4, **kw) -> CheckInData:
+    """
+    The check-in for week `i`, answering whichever rotating question is due
+    that week with `value`. Pass value=None to leave it unanswered.
+    """
+    f = rotation_slot(ROT_START, week(i))
+    if f is not None and f not in kw:
+        kw[f] = value
+    return mk_checkin(pet_id, timestamp=week(i), **kw)
+
+
+def rot_history(pet_id: str, n_weeks: int, value=4, at=None) -> List[CheckInData]:
+    """`n_weeks` weekly check-ins on the schedule. `at` maps week -> value."""
+    at = at or {}
+    return [rot_checkin(pet_id, i, at.get(i, value)) for i in range(n_weeks)]
+
+
+def first_week_unlocked(field: str) -> int:
+    """The first week `field` is asked with MIN_ROTATING_READINGS before it."""
+    asked = [i for i in range(200) if rotation_slot(ROT_START, week(i)) == field]
+    return asked[MIN_ROTATING_READINGS]
+
+
+HAPPY_UNLOCK = first_week_unlocked("happy_score")
+
+
+# --- Scheduler (P3.2) ------------------------------------------------------ #
+def test_rotation_asks_each_field_once_per_cycle_in_order():
+    slots = [rotation_slot(ROT_START, week(i)) for i in range(2 * ROTATION_CYCLE_WEEKS)]
+    one_cycle = slots[:ROTATION_CYCLE_WEEKS]
+    assert [s for s in one_cycle if s] == list(ROTATING_FIELDS)
+    assert slots[ROTATION_CYCLE_WEEKS:] == one_cycle        # it repeats
+
+
+def test_default_cycle_is_monthly_with_a_rest_week():
+    """The brief's 'roughly monthly': 3 fields in a 4-week cycle."""
+    assert ROTATION_CYCLE_WEEKS == 4
+    assert rotation_slot(ROT_START, week(3)) is None
+
+
+def test_a_three_week_cycle_has_no_rest_week():
+    """Decision 3 may prefer 3 weeks; the scheduler must already support it."""
+    slots = [rotation_slot(ROT_START, week(i), cycle_weeks=3) for i in range(6)]
+    assert slots == list(ROTATING_FIELDS) * 2
+
+
+def test_slot_is_fixed_by_the_calendar_week_not_the_day():
+    """Checking in on a Thursday instead of a Monday is the same week's question."""
+    for day in range(7):
+        assert rotation_slot(ROT_START, week(1, day)) == rotation_slot(ROT_START, week(1))
+
+
+def test_a_missed_week_does_not_desynchronise_the_cycle():
+    """Stateless: week 5's question is week 5's whether or not week 4 happened."""
+    pet = make_pet()
+    full = [rot_checkin(pet.pet_id, i) for i in range(5)]
+    missed = [c for c in full if c.timestamp != week(4)]
+    assert question_due(full, week(5)) == question_due(missed, week(5))
+    assert question_due(missed, week(5)) == rotation_slot(ROT_START, week(5))
+
+
+def test_first_ever_checkin_gets_the_first_question():
+    assert question_due([], week(0)) == ROTATING_FIELDS[0]
+
+
+def test_question_due_anchors_on_the_earliest_checkin_whatever_the_order():
+    hist = [rot_checkin("p", i) for i in range(4)]
+    assert question_due(list(reversed(hist)), week(4)) == question_due(hist, week(4))
+
+
+# --- Shared decay (P3.6) --------------------------------------------------- #
+def test_linear_decay_shape():
+    assert linear_decay(0, 8, 12) == 1.0
+    assert linear_decay(8, 8, 12) == 1.0
+    assert linear_decay(10, 8, 12) == 0.5
+    assert linear_decay(12, 8, 12) == 0.0
+    assert linear_decay(50, 8, 12) == 0.0
+    assert linear_decay(-1, 8, 12) == 1.0       # clock skew never exceeds 1.0
+
+
+def test_weight_staleness_is_unchanged_by_the_shared_curve():
+    """Lifting the curve into cadence.py must not move a single weight number."""
+    trend = trend_for([30.0, 29.0, 28.0, 27.0])
+    for weeks_after, expected in ((0, 1.0), (FRESH_WEEKS, 1.0), (10, 0.5), (12, 0.0)):
+        at = trend.as_of + timedelta(weeks=weeks_after)
+        assert staleness_factor(trend, at) == expected, weeks_after
+
+
+# --- Baseline and unlock (P3.3, P3.4) -------------------------------------- #
+def test_no_rotating_data_scores_exactly_as_before():
+    pet = make_pet()
+    r = process_checkin(pet, make_history(pet.pet_id, 4),
+                        mk_checkin(pet.pet_id, appetite_score=1))
+    assert r.score == 46            # 100 - 3 * 0.30 * 60, unchanged since v0.2
+
+
+def test_a_field_below_its_unlock_count_contributes_nothing():
+    """1 and 2 earlier readings: collected, shown nowhere in the score."""
+    pet = make_pet()
+    asked = [i for i in range(40) if rotation_slot(ROT_START, week(i)) == "happy_score"]
+    for n_earlier in range(MIN_ROTATING_READINGS):
+        i = asked[n_earlier]
+        r = process_checkin(pet, rot_history(pet.pet_id, i),
+                            rot_checkin(pet.pet_id, i, value=1))
+        if r.score is not None:     # early weeks may still be Building Baseline
+            assert r.score == 100, (n_earlier, r.score)
+            assert ROTATING_DRIVERS["happy_score"] not in r.drivers
+
+
+def test_the_field_unlocks_on_its_nth_earlier_reading():
+    pet = make_pet()
+    s = field_signal(rot_history(pet.pet_id, HAPPY_UNLOCK),
+                     rot_checkin(pet.pet_id, HAPPY_UNLOCK, value=3), "happy_score")
+    assert s.unlocked and s.n_baseline == MIN_ROTATING_READINGS
+    assert s.baseline == 4 and s.latest == 3 and s.drop == 1
+
+
+def test_current_reading_is_excluded_from_its_own_baseline():
+    pet = make_pet()
+    s = field_signal(rot_history(pet.pet_id, HAPPY_UNLOCK),
+                     rot_checkin(pet.pet_id, HAPPY_UNLOCK, value=1), "happy_score")
+    assert s.baseline == 4          # the 1 is measured against 4, not dragged into it
+
+
+def test_out_of_range_rotating_values_are_no_signal():
+    """A 'not asked' sentinel must not read as a fall, nor poison the baseline."""
+    pet = make_pet()
+    for bad in (0, -1, 6, 9, True, "3"):
+        cur = rot_checkin(pet.pet_id, HAPPY_UNLOCK, value=bad)
+        r = process_checkin(pet, rot_history(pet.pet_id, HAPPY_UNLOCK), cur)
+        assert r.score == 100, bad
+        hist = rot_history(pet.pet_id, HAPPY_UNLOCK, at={0: bad})
+        s = field_signal(hist, rot_checkin(pet.pet_id, HAPPY_UNLOCK), "happy_score")
+        assert s.baseline == 4, bad
+
+
+def test_rotating_data_never_unlocks_the_score_early():
+    """A pet with rotating answers but under four check-ins is still building."""
+    pet = make_pet()
+    r = process_checkin(pet, rot_history(pet.pet_id, 2, value=5),
+                        rot_checkin(pet.pet_id, 2, value=1))
+    assert r.band == "Building Baseline" and r.score is None
+
+
+# --- Scoring contribution (P3.5) ------------------------------------------- #
+def rot_score(drop: int, field="happy_score", pet=None, **kw):
+    """Score at the field's unlock week with a fall of `drop` from a baseline of 4."""
+    pet = pet or make_pet()
+    asked = [i for i in range(60) if rotation_slot(ROT_START, week(i)) == field]
+    i = asked[MIN_ROTATING_READINGS]
+    return process_checkin(pet, rot_history(pet.pet_id, i),
+                           rot_checkin(pet.pet_id, i, value=4 - drop, **kw))
+
+
+def test_a_one_point_fall_costs_its_points_and_names_the_driver():
+    r = rot_score(1)
+    assert r.score == round(100 - ROTATING_POINTS_PER_UNIT)
+    assert ROTATING_DRIVERS["happy_score"] in r.drivers
+    assert r.band == "Bright Green"
+    _assert_no_disease_terms(r.explanation)
+
+
+def test_a_single_field_is_capped():
+    assert rot_score(3).score == round(100 - ROTATING_FIELD_CAP)
+
+
+def test_all_three_fields_together_are_capped():
+    """The three fields' penalties add, then stop at MAX_ROTATING_PENALTY."""
+    pet = make_pet()
+    last = max(first_week_unlocked(f) for f in ROTATING_FIELDS)
+    hist = rot_history(pet.pet_id, last)
+    # Every field's most recent reading falls to 1 (carried forward to `last`).
+    for f in ROTATING_FIELDS:
+        i = max(j for j in range(last + 1) if rotation_slot(ROT_START, week(j)) == f)
+        if i < last:
+            hist[i] = dataclasses.replace(hist[i], **{f: 1})
+    r = process_checkin(pet, hist, rot_checkin(pet.pet_id, last, value=1))
+    assert 3 * ROTATING_FIELD_CAP > MAX_ROTATING_PENALTY   # else the cap is untested
+    assert r.score == round(100 - MAX_ROTATING_PENALTY)
+    for f in ROTATING_FIELDS:
+        assert ROTATING_DRIVERS[f] in r.drivers
+
+
+def test_a_monthly_fall_costs_less_than_the_same_weekly_fall():
+    """P3.5: a monthly signal must not swing the score like a weekly one."""
+    weekly = process_checkin(make_pet(), make_history("pet_1", 4),
+                             mk_checkin("pet_1", sleep_quality_score=3))
+    assert 100 - rot_score(1).score < 100 - weekly.score
+
+
+def test_rotating_penalty_sits_outside_the_indicator_budget():
+    """It subtracts on top; it does not re-split appetite/energy/sleep/activity."""
+    alone = rot_score(0, appetite_score=3).score
+    both = rot_score(1, appetite_score=3).score
+    assert alone - both == ROTATING_POINTS_PER_UNIT
+
+
+def test_rotating_fall_does_not_join_the_compound_decline_tally():
+    r = rot_score(2, appetite_score=3)
+    assert "several indicators declining together" not in r.drivers
+
+
+def test_an_improvement_never_moves_the_score():
+    assert rot_score(-1).score == 100
+
+
+# --- Carry-forward and staleness (P3.6) ------------------------------------ #
+def test_a_fall_is_carried_through_the_weeks_it_is_not_asked():
+    """No sawtooth: the same penalty until the field is asked again."""
+    pet = make_pet()
+    i = HAPPY_UNLOCK
+    hist = rot_history(pet.pet_id, i) + [rot_checkin(pet.pet_id, i, value=2)]
+    scores = []
+    for k in range(1, ROTATION_CYCLE_WEEKS):
+        r = process_checkin(pet, hist, rot_checkin(pet.pet_id, i + k))
+        scores.append(r.score)
+        hist = hist + [rot_checkin(pet.pet_id, i + k)]
+    assert scores == [round(100 - 2 * ROTATING_POINTS_PER_UNIT)] * len(scores)
+
+
+def test_the_next_reading_replaces_the_carried_one():
+    pet = make_pet()
+    i = HAPPY_UNLOCK
+    hist = rot_history(pet.pet_id, i + ROTATION_CYCLE_WEEKS, at={i: 2})
+    r = process_checkin(pet, hist, rot_checkin(pet.pet_id, i + ROTATION_CYCLE_WEEKS, value=4))
+    assert ROTATING_DRIVERS["happy_score"] not in r.drivers
+
+
+def test_an_unanswered_field_fades_to_nothing():
+    """All three stop being answered: the score returns to neutral, not stuck low."""
+    pet = make_pet()
+    i = HAPPY_UNLOCK
+    hist = rot_history(pet.pet_id, i) + [rot_checkin(pet.pet_id, i, value=1)]
+    later = i + int(ROTATING_STALE_WEEKS) + 1
+    r = process_checkin(pet, hist, mk_checkin(pet.pet_id, timestamp=week(later)))
+    assert r.score == 100
+    assert ROTATING_DRIVERS["happy_score"] not in r.drivers
+
+
+def test_a_partly_faded_reading_costs_partly():
+    pet = make_pet()
+    i = HAPPY_UNLOCK
+    hist = rot_history(pet.pet_id, i) + [rot_checkin(pet.pet_id, i, value=2)]
+    fresh = rot.ROTATING_FRESH_WEEKS
+    mid = (fresh + ROTATING_STALE_WEEKS) / 2
+    s = field_signal(hist, mk_checkin(pet.pet_id, timestamp=week(i) + timedelta(weeks=mid)),
+                     "happy_score")
+    assert s.freshness == 0.5
+    assert s.penalty == 0.5 * 2 * ROTATING_POINTS_PER_UNIT
+
+
+# --- Safety net is untouched ----------------------------------------------- #
+def test_rotating_fields_never_raise_a_red_flag():
+    """Phase 3 adds no red-flag rule: the lowest possible answers are a score input."""
+    pet = make_pet()
+    r = rot_score(3)
+    assert r.override is None
+
+
+def test_an_emergency_still_overrides_a_rotating_fall():
+    r = rot_score(3, collapse=True)
+    assert r.override.severity_tier == "emergency"
+    assert r.score is None
+
+
+# --------------------------------------------------------------------------- #
+# 21. v0.3 cross-phase: Phases 1, 2 and 3 on the same pet                      #
+# --------------------------------------------------------------------------- #
+# Each phase's own section was written before the others existed, so none of
+# them can see an interaction. These run the three together on one pet.
+from phavit.models import OWNER_PROMPTED_FIELDS as _PROMPTED  # noqa: E402
+from phavit.red_flags import URINARY_SAFETY_NOTE as _URINARY_NOTE  # noqa: E402
+from phavit.scoring import NO_EMERGENCY_SENTENCE as _NO_EMERGENCY  # noqa: E402
+
+
+def all_phase_history(pet_id: str, n_weeks: int, mobility=4, rotating=4,
+                      mob_at=None, rot_at=None) -> List[CheckInData]:
+    """Weekly history with mobility every week and the rotating question due."""
+    mob_at = mob_at or {}
+    hist = rot_history(pet_id, n_weeks, value=rotating, at=rot_at)
+    return [dataclasses.replace(h, mobility_score=mob_at.get(i, mobility))
+            for i, h in enumerate(hist)]
+
+
+def all_phase_checkin(pet_id: str, i: int, mobility=4, rotating=4, **kw) -> CheckInData:
+    return rot_checkin(pet_id, i, value=rotating, mobility_score=mobility, **kw)
+
+
+def test_rotating_fields_are_declared_as_prompted():
+    """Phase 1's dead-field guard must cover Phase 3's questions too."""
+    assert set(ROTATING_FIELDS) <= _PROMPTED
+    for f in ROTATING_FIELDS:
+        assert f in {fl.name for fl in dataclasses.fields(CheckInData)}, f
+
+
+def test_every_optional_scale_field_agrees_on_what_counts_as_an_answer():
+    """Mobility (Phase 2) and the rotating fields (Phase 3) share one reader."""
+    for v in (1, 3, 5, 2.5, 0, -1, 6, 9, True, "3", None):
+        mob = scale_reading(mk_checkin(mobility_score=v), "mobility_score")
+        happy = rot._reading(mk_checkin(happy_score=v), "happy_score")
+        assert mob == happy, v
+
+
+def test_mobility_and_rotating_penalties_are_independent():
+    """
+    Mobility re-splits the 1.0 budget; rotating sits outside it. Together they
+    must simply add: the mobility score, minus the rotating points, exactly.
+    """
+    pet = make_pet()
+    i = HAPPY_UNLOCK
+    hist = all_phase_history(pet.pet_id, i)
+    mob_only = process_checkin(pet, hist, all_phase_checkin(pet.pet_id, i, mobility=3))
+    both = process_checkin(pet, hist, all_phase_checkin(pet.pet_id, i, mobility=3, rotating=3))
+    assert mob_only.score == round(100 - 1 * BASE_PROFILES["standard"].mobility * 60)
+    assert both.score == mob_only.score - ROTATING_POINTS_PER_UNIT
+    assert "moving less easily than usual" in both.drivers
+    assert ROTATING_DRIVERS["happy_score"] in both.drivers
+
+
+def test_a_rotating_fall_does_not_complete_a_compound_pair_with_mobility():
+    pet = make_pet()
+    i = HAPPY_UNLOCK
+    r = process_checkin(pet, all_phase_history(pet.pet_id, i),
+                        all_phase_checkin(pet.pet_id, i, mobility=3, rotating=2))
+    assert "several indicators declining together" not in r.drivers
+    # ...whereas mobility with a weekly indicator still does.
+    r = process_checkin(pet, all_phase_history(pet.pet_id, i),
+                        all_phase_checkin(pet.pet_id, i, mobility=3, appetite_score=3))
+    assert "several indicators declining together" in r.drivers
+
+
+def test_an_urgent_mobility_flag_still_withholds_the_score_with_rotating_data():
+    pet = make_pet()
+    i = HAPPY_UNLOCK
+    r = process_checkin(pet, all_phase_history(pet.pet_id, i),
+                        all_phase_checkin(pet.pet_id, i, mobility=2, rotating=1))
+    assert r.override.trigger == "mobility_decline"
+    assert r.score is None
+
+
+def test_a_urinary_emergency_overrides_everything_else():
+    pet = make_pet()
+    i = HAPPY_UNLOCK
+    r = process_checkin(pet, all_phase_history(pet.pet_id, i),
+                        all_phase_checkin(pet.pet_id, i, mobility=2, rotating=1,
+                                          no_urination_24h=True))
+    assert r.override.severity_tier == "emergency"
+    assert r.override.trigger == "no_urination_24h"
+
+
+def test_a_monitor_advisory_keeps_the_rotating_penalty_and_its_safety_copy():
+    """
+    Phase 1's monitor path rewrites the explanation (drops the reassurance,
+    appends the advisory). Phase 3's driver and points must survive it, and
+    the Phase 1 safety copy must survive Phase 3's driver.
+    """
+    pet = make_pet()
+    i = HAPPY_UNLOCK
+    r = process_checkin(pet, all_phase_history(pet.pet_id, i),
+                        all_phase_checkin(pet.pet_id, i, rotating=2,
+                                          toileting_status="less_frequent"))
+    assert r.override.trigger == "reduced_toileting"
+    assert r.override.severity_tier == "monitor"
+    assert r.score == round(100 - 2 * ROTATING_POINTS_PER_UNIT)
+    assert ROTATING_DRIVERS["happy_score"] in r.drivers
+    assert _NO_EMERGENCY not in r.explanation
+    assert _URINARY_NOTE in r.explanation
+    _assert_no_disease_terms(r.explanation)
+
+
+def test_chronic_low_mobility_hides_the_rotating_signal():
+    """
+    PINS CURRENT BEHAVIOUR for the vet advisor, not a property we endorse.
+    A pet rated 2 for mobility every week is urgent every week (Phase 2 report
+    s6.4), so its score - and with it every rotating input - is never shown.
+    Phase 3 collects mood and sociability for this pet and cannot surface them.
+    Change this test when Decision 1 settles persistent-low mobility.
+    """
+    pet = make_pet()
+    i = HAPPY_UNLOCK
+    r = process_checkin(pet, all_phase_history(pet.pet_id, i, mobility=2),
+                        all_phase_checkin(pet.pet_id, i, mobility=2, rotating=1))
+    assert r.override.trigger == "persistent_low_mobility"
+    assert r.score is None
+    assert ROTATING_DRIVERS["happy_score"] not in r.drivers
 
 
 # --------------------------------------------------------------------------- #
