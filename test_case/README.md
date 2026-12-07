@@ -1,6 +1,6 @@
 # `test_phavit.py` — how to run it and how to add to it
 
-The test suite for the PHAIVIT engine. **107 tests** covering the scoring math, the red-flag safety net, the weight subsystem and the plain-English explanation layer, plus **31 JSON scenarios** that a vet or product reviewer can read and check without opening any Python.
+The test suite for the PHAIVIT engine. **135 tests** covering the scoring math, the red-flag safety net, the weight subsystem and the plain-English explanation layer, plus **36 JSON scenarios** that a vet or product reviewer can read and check without opening any Python.
 
 Everything lives in one file on purpose. The three layers are only meaningful together — a change to the weight thresholds can move a red-flag tier, which changes which band the owner sees — so splitting the suite would hide exactly the interactions worth testing.
 
@@ -15,7 +15,7 @@ python -m pytest test_case/test_phavit.py -q
 ```
 
 ```
-107 passed in 0.44s
+135 passed in 0.50s
 ```
 
 **Without pytest installed.** The file has its own runner, so it works on a machine with nothing but Python:
@@ -27,7 +27,7 @@ python test_case/test_phavit.py
 ```
   PASS  test_a_supplied_trend_takes_precedence_over_the_checkin_stream
   ...
-107/107 passed
+135/135 passed
 ```
 
 It exits non-zero on failure, so it drops straight into CI.
@@ -54,6 +54,7 @@ You can run from the repo root or from inside `test_case/` — a `conftest.py` i
 | 9–14 | 37 | The weight subsystem: inert without data, trend math, data quality, monthly cadence, escalations and suppressions, weighting profiles staying normalised, the profile's ramp cap (14b), and trend direction amplifying the emphasis (14c) |
 | 15 | 20 | System analysis — boundaries, determinism, invariants |
 | 16 | 38 | Core engine coverage outside weight: the explanation layer, weight arriving on the check-in stream, and the data-quality prompts |
+| 20 | 28 | **v0.3 Phase 3** — rotating happy / relaxed / sociable inputs: the calendar-based scheduler (including a missed week and a 3-week cycle), the shared decay curve and weight staleness unchanged by it, the per-field unlock at 3 earlier readings, out-of-range answers as no signal, the capped penalty outside the indicator budget, carry-forward between askings and fade-out once overdue, and the safety net untouched. All constants are placeholders pending Decision 3 |
 
 Two rules the whole suite enforces, worth knowing before you change anything:
 

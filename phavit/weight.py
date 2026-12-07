@@ -23,6 +23,7 @@ from datetime import date, datetime
 from statistics import median
 from typing import List, Optional, Sequence, Tuple
 
+from .cadence import linear_decay
 from .models import CheckInData, PetProfile, WeightReading, WeightTrendResult
 
 
@@ -506,11 +507,7 @@ def staleness_factor(trend: Optional[WeightTrendResult], at) -> float:
     if trend is None or trend.as_of is None or when is None:
         return 0.0
     weeks = (when - trend.as_of).days / 7.0
-    if weeks <= FRESH_WEEKS:
-        return 1.0
-    if weeks >= STALE_WEEKS:
-        return 0.0
-    return (STALE_WEEKS - weeks) / (STALE_WEEKS - FRESH_WEEKS)
+    return linear_decay(weeks, FRESH_WEEKS, STALE_WEEKS)
 
 
 def weight_penalty(

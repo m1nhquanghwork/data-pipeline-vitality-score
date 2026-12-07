@@ -1,0 +1,168 @@
+{
+  "scenario": "Rotating inputs over a 3-month span (v0.3 Phase 3, PROVISIONAL pending Decision 3). Happiness was asked in weeks 0, 4 and 8 at 4/5; in week 12 it is 2/5. Three earlier readings unlock the field, so the 2-point fall costs 2 x 3 = 6 points. Weekly indicators are steady, so the pet stays Bright Green - a monthly signal can nudge the score but not drive the band.",
+  "pet_profile": {
+    "pet_id": "pet_400001",
+    "pet_name": "Maple",
+    "species": "dog",
+    "breed": "Labrador",
+    "sex": "female",
+    "postcode": "3000",
+    "birth_date": "2019-05-01",
+    "is_high_energy": false,
+    "worming_compliant": true,
+    "vaccination_current": true,
+    "weight_management_plan": false
+  },
+  "previous_checkins": [
+    {
+      "pet_id": "pet_400001",
+      "timestamp": "2026-01-05T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "toileting_status": "normal",
+      "water_intake_status": "normal",
+      "happy_score": 4
+    },
+    {
+      "pet_id": "pet_400001",
+      "timestamp": "2026-01-12T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "toileting_status": "normal",
+      "water_intake_status": "normal",
+      "relaxed_score": 4
+    },
+    {
+      "pet_id": "pet_400001",
+      "timestamp": "2026-01-19T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "toileting_status": "normal",
+      "water_intake_status": "normal",
+      "sociable_score": 4
+    },
+    {
+      "pet_id": "pet_400001",
+      "timestamp": "2026-01-26T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "toileting_status": "normal",
+      "water_intake_status": "normal"
+    },
+    {
+      "pet_id": "pet_400001",
+      "timestamp": "2026-02-02T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "toileting_status": "normal",
+      "water_intake_status": "normal",
+      "happy_score": 4
+    },
+    {
+      "pet_id": "pet_400001",
+      "timestamp": "2026-02-09T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "toileting_status": "normal",
+      "water_intake_status": "normal",
+      "relaxed_score": 4
+    },
+    {
+      "pet_id": "pet_400001",
+      "timestamp": "2026-02-16T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "toileting_status": "normal",
+      "water_intake_status": "normal",
+      "sociable_score": 4
+    },
+    {
+      "pet_id": "pet_400001",
+      "timestamp": "2026-02-23T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "toileting_status": "normal",
+      "water_intake_status": "normal"
+    },
+    {
+      "pet_id": "pet_400001",
+      "timestamp": "2026-03-02T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "toileting_status": "normal",
+      "water_intake_status": "normal",
+      "happy_score": 4
+    },
+    {
+      "pet_id": "pet_400001",
+      "timestamp": "2026-03-09T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "toileting_status": "normal",
+      "water_intake_status": "normal",
+      "relaxed_score": 4
+    },
+    {
+      "pet_id": "pet_400001",
+      "timestamp": "2026-03-16T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "toileting_status": "normal",
+      "water_intake_status": "normal",
+      "sociable_score": 4
+    },
+    {
+      "pet_id": "pet_400001",
+      "timestamp": "2026-03-23T09:00:00Z",
+      "appetite_score": 4,
+      "energy_score": 4,
+      "sleep_quality_score": 4,
+      "activity_minutes": 60,
+      "toileting_status": "normal",
+      "water_intake_status": "normal"
+    }
+  ],
+  "check_in_data": {
+    "pet_id": "pet_400001",
+    "timestamp": "2026-03-30T09:00:00Z",
+    "appetite_score": 4,
+    "energy_score": 4,
+    "sleep_quality_score": 4,
+    "activity_minutes": 60,
+    "toileting_status": "normal",
+    "water_intake_status": "normal",
+    "happy_score": 2
+  },
+  "expected": {
+    "band": "Bright Green",
+    "score_present": true,
+    "score": 94,
+    "trend": "stable",
+    "override_tier": null,
+    "drivers_include": [
+      "happiness below usual"
+    ]
+  }
+}
