@@ -2,7 +2,7 @@ from dataclasses import replace
 from statistics import mean
 from typing import List, Optional
 
-from .models import CheckInData, RedFlagResult, WeightTrendResult
+from .models import CheckInData, RedFlagResult, WeightTrendResult, scale_reading
 from .weight import declining_strength, staleness_factor
 
 
@@ -77,13 +77,15 @@ class RedFlagEngine:
         matching scoring.py. The current reading is never folded into the
         baseline it is measured against.
         """
-        score = current.mobility_score
+        # Read through scale_reading so an out-of-range value - a "skipped"
+        # sentinel of 0, a typo of 9 - is no signal rather than a fall.
+        score = scale_reading(current, "mobility_score")
         if score is None:
             return None
 
         previous = [
-            h.mobility_score for h in self.history
-            if getattr(h, "mobility_score", None) is not None
+            m for m in (scale_reading(h, "mobility_score") for h in self.history)
+            if m is not None
         ]
 
         # Path 1: a fall from the pet's own established normal.
@@ -102,7 +104,7 @@ class RedFlagEngine:
         # Path 2: persistently low, with no better baseline to have fallen from.
         recent = self.history[-3:]
         if score <= MOBILITY_LOW and any(
-            (getattr(h, "mobility_score", None) or 5) <= MOBILITY_LOW for h in recent
+            (scale_reading(h, "mobility_score") or 5) <= MOBILITY_LOW for h in recent
         ):
             return RedFlagResult(
                 True, "persistent_low_mobility", "urgent",

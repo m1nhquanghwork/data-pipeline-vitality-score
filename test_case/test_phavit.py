@@ -2226,6 +2226,69 @@ def test_mobility_red_flag_does_not_fire_on_a_normal_week():
     assert r.band == "Bright Green"
 
 
+# --- Out-of-range mobility is no signal ------------------------------------ #
+# Mobility is the only optional 1-5 indicator, so it is the one an app is likely
+# to fill with a sentinel when the question is skipped. Before scale_reading
+# existed, a 0 read as a four-point fall and fired an urgent flag, and a typo of
+# 9 in history turned an ordinary week into one. Out of range must behave
+# exactly like absent: same score, same band, no flag.
+from phavit.models import scale_reading  # noqa: E402
+
+OUT_OF_RANGE_MOBILITY = [0, -1, 6, 9, 42, True, "3"]
+
+
+def test_scale_reading_accepts_only_the_1_to_5_scale():
+    for v in (1, 2, 3, 4, 5, 2.5):
+        assert scale_reading(mk_checkin(mobility_score=v), "mobility_score") == v, v
+    for v in OUT_OF_RANGE_MOBILITY + [None]:
+        assert scale_reading(mk_checkin(mobility_score=v), "mobility_score") is None, v
+    # A field the check-in does not have at all is absent, not an error.
+    assert scale_reading(mk_checkin(), "happy_score") is None
+
+
+def test_out_of_range_current_mobility_scores_as_if_absent():
+    """A skipped-question sentinel must not withhold the score or fire a flag."""
+    pet = make_pet()
+    hist = mobility_history(pet.pet_id, [4, 4, 4, 4])
+    absent = process_checkin(pet, hist, mk_checkin(pet.pet_id, appetite_score=2))
+    for v in OUT_OF_RANGE_MOBILITY:
+        r = process_checkin(pet, hist,
+                            mk_checkin(pet.pet_id, appetite_score=2, mobility_score=v))
+        assert r.override is None, v
+        assert (r.score, r.band) == (absent.score, absent.band), v
+        assert "moving less easily than usual" not in r.drivers, v
+
+
+def test_out_of_range_history_does_not_poison_the_mobility_baseline():
+    """A mistyped 9 must not lift the baseline so a normal week reads as a fall."""
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [9, 9, 4, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=4))
+    assert r.override is None
+    assert r.score == 100
+
+    b = BaselineSummary.from_history(mobility_history("p", [0, 9, 4, 2]))
+    assert b.avg_mobility == 3
+    assert b.n_mobility == 2        # only the two real readings count
+
+
+def test_out_of_range_history_does_not_count_towards_persistent_low():
+    """A 0 in the look-back window is not a 'low' week."""
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [0, 0, 0, 0]),
+                        mk_checkin(pet.pet_id, mobility_score=2))
+    assert r.override is None or r.override.trigger != "persistent_low_mobility"
+
+
+def test_a_genuine_fall_still_fires_beside_out_of_range_history():
+    """The guard drops bad entries; it must not hide a real fall among them."""
+    pet = make_pet()
+    r = process_checkin(pet, mobility_history(pet.pet_id, [0, 4, 9, 4]),
+                        mk_checkin(pet.pet_id, mobility_score=2))
+    assert r.override.trigger == "mobility_decline"
+    assert r.override.severity_tier == "urgent"
+
+
 # --------------------------------------------------------------------------- #
 # Standalone runner (works without pytest installed)                           #
 # --------------------------------------------------------------------------- #

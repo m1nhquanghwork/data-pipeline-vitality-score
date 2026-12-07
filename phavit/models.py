@@ -176,6 +176,42 @@ def _mean_where_present(values) -> Optional[float]:
     return statistics.mean(present) if present else None
 
 
+# The owner-rated scale. Anything outside it is not a reading.
+SCORE_SCALE = (1, 5)
+
+
+def scale_reading(checkin: "CheckInData", field: str) -> Optional[float]:
+    """
+    The check-in's `field` if it is a usable 1-5 reading, else None.
+
+    For OPTIONAL scale fields - today `mobility_score`, and the rotating
+    happy/relaxed/sociable inputs of Phase 3 when they land. Every consumer of
+    such a field (the baseline, the red-flag rules, the score) reads it through
+    here, so they cannot disagree about what counts. The field is passed by name
+    rather than wrapped in a per-field helper so that engine code still names
+    the field it reads, which is what test_every_prompted_field_is_read_by_the_
+    engine looks for.
+
+    Being optional is what makes these need this when the four required
+    indicators do not. A required field has no "not answered" value to confuse
+    with a reading, but an optional one invites a sentinel: an app sending 0 for
+    a skipped question was read, before this guard, as a fall of four points
+    from a baseline of 4, and fired an URGENT flag that withheld the score. A
+    mistyped 9 in history did the same from the other side, lifting the
+    baseline so that an ordinary week of 4 read as a 2.5-point fall.
+
+    So out of range is treated exactly like absent: no signal, never a penalty
+    and never an alert. That is the invariant every optional input already
+    keeps (v0.3 action plan, section 8). `bool` is refused explicitly because
+    `True` is an int in Python and would otherwise pass as a 1.
+    """
+    v = getattr(checkin, field, None)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    lo, hi = SCORE_SCALE
+    return v if lo <= v <= hi else None
+
+
 @dataclass
 class BaselineSummary:
     """The pet's own recent normal, computed from history. Section 4.3."""
@@ -197,7 +233,7 @@ class BaselineSummary:
         n = len(history)
         if n == 0:
             return cls(n_checkins=0, has_baseline=False)
-        mobility = [getattr(h, "mobility_score", None) for h in history]
+        mobility = [scale_reading(h, "mobility_score") for h in history]
         return cls(
             n_checkins=n,
             has_baseline=n >= min_checkins,

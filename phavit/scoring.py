@@ -15,6 +15,7 @@ from .models import (
     PetProfile,
     VitalityScoreResult,
     WeightTrendResult,
+    scale_reading,
 )
 from .red_flags import MIN_MOBILITY_BASELINE
 from .weight import (
@@ -330,13 +331,15 @@ class VitalityScoreEngine:
         # The baseline must also rest on MIN_MOBILITY_BASELINE readings, the same
         # bar the red-flag rule uses: a single previous answer is one owner's
         # impression on one week, not a normal to measure a fall against.
+        # Out-of-range values read as absent - see models.scale_reading.
+        current_mobility = scale_reading(current, "mobility_score")
         has_mobility = (
-            current.mobility_score is not None
+            current_mobility is not None
             and baseline.avg_mobility is not None
             and baseline.n_mobility >= MIN_MOBILITY_BASELINE
         )
         drop_mobility = (
-            max(0.0, baseline.avg_mobility - current.mobility_score) if has_mobility else 0.0
+            max(0.0, baseline.avg_mobility - current_mobility) if has_mobility else 0.0
         )
 
         # Breed-aware weights (each set sums to 1.0), shifted towards activity when
