@@ -2,6 +2,8 @@ PawHealthAI - Vitality Score Engine v0.3 (Phase 2)
 
 **Report on brief item 1: mobility as a fixed weekly input**
 Status: *Provisional - not clinically validated. Every mobility weight and threshold is a placeholder pending Decision 1. Phase 3 not started (blocked on Decision 3).*
+
+> **Update, 9 Dec 2026:** Phase 3 has since been built provisionally, ahead of Decision 3, and combined with this phase. See `vitality_score_engine_v0_3_phase3_report.md`. Two things there affect this report: Phase 3 reuses `scale_reading` from §4.1 as planned in §5, and §6.4 (pets with long-term low mobility never see a score) now also hides their rotating answers.
 Owner: Minh · Reviewer: PawHealthAI Product & Engineering Lead
 
 ---
